@@ -1,0 +1,46 @@
+{
+  "expo": {
+    "name": "GuiaUCAB",
+    "slug": "guiaucab",
+    "version": "1.0.0",
+    "sdkVersion": "58.0.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "automatic",
+    "icon": "./assets/logo-mark.png",
+    "splash": {
+      "image": "./assets/logo-full.png",
+      "resizeMode": "contain",
+      "backgroundColor": "#eef4f1"
+    },
+    "ios": {
+      "supportsTablet": false,
+      "infoPlist": {
+        "NSMicrophoneUsageDescription": "GuiaUCAB usa el micrófono para grabar respuestas de audio en el foro.",
+        "NSPhotoLibraryUsageDescription": "GuiaUCAB accede a tus fotos para adjuntarlas en el foro y en tu perfil."
+      }
+    },
+    "android": {
+      "permissions": [
+        "android.permission.RECORD_AUDIO",
+        "android.permission.MODIFY_AUDIO_SETTINGS",
+        "android.permission.READ_MEDIA_IMAGES"
+      ],
+      "package": "com.banyangeles.guiaucab"
+    },
+    "plugins": [
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "GuiaUCAB accede a tus fotos para adjuntarlas en el foro y en tu perfil."
+        }
+      ],
+      [
+        "expo-audio",
+        {
+          "microphonePermission": "GuiaUCAB usa el micrófono para grabar respuestas de audio en el foro."
+        }
+      ],
+      "expo-asset"
+    ]
+  }
+}

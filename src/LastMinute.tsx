@@ -1,0 +1,220 @@
+import React, { useState } from "react";
+import { Pressable, View } from "react-native";
+import { ChevronDown, ChevronRight, Pencil, Send, Trash2, Zap } from "lucide-react-native";
+import { useTheme } from "./theme";
+import { Btn, Field, IconCircle, Row, Select, SelectOrType, Txt, toast } from "./ui";
+import { HOURS, ROOM_GROUPS, SEM, TODAY, fmtDate, iso, parse, type CalEvent, type Tut } from "./data";
+import { createCalendarEventInDb, deleteCalendarEventInDb, updateCalendarEventInDb } from "./calendarDb";
+
+const WEEKDAYS = ["Domingo", "Lunes", "Martes", "Miércoles", "Jueves", "Viernes", "Sábado"];
+const plain = (p?: string) => (p ?? "").replace(/^Aula\s*/i, "").trim();
+
+/** Tutoría de última hora: muestra los salones libres para una fecha y hora, y avisa a los inscritos. */
+export function LastMinute({
+  t,
+  tuts,
+  events,
+  setEvents,
+  role,
+  name,
+  currentUserId,
+  onSync,
+}: {
+  t: Tut;
+  tuts: Tut[];
+  events: CalEvent[];
+  setEvents: React.Dispatch<React.SetStateAction<CalEvent[]>>;
+  role: "tutor" | "prep";
+  name: string;
+  currentUserId?: number;
+  onSync?: () => Promise<void> | void;
+}) {
+  const { c } = useTheme();
+  const [open, setOpen] = useState(false);
+  const [editId, setEditId] = useState<number | null>(null);
+  const [date, setDate] = useState(iso(TODAY));
+  const [hour, setHour] = useState(HOURS[2]);
+  const [room, setRoom] = useState("");
+  const [title, setTitle] = useState("");
+  const [saving, setSaving] = useState(false);
+
+  const mine = events
+    .filter((e) => e.lastMinute && e.course === t.name && e.byName === name)
+    .sort((a, b) => a.date.localeCompare(b.date));
+  const validDate = /^\d{4}-\d{2}-\d{2}$/.test(date);
+  const weekday = validDate ? WEEKDAYS[parse(date).getDay()] : "";
+
+  // Un salón se considera ocupado si otra tutoría u otro evento lo usa a esa fecha y hora.
+  const busy = (r: string) =>
+    tuts.some((x) => x.sem === SEM && x.room === r && x.day === weekday && x.hour === hour) ||
+    events.some((e) => e.id !== editId && plain(e.place) === r && e.date === date && e.time === hour);
+
+  const groups = ROOM_GROUPS
+    .map((g) => ({ ...g, free: g.rooms.filter((r) => !busy(r)) }))
+    .filter((g) => g.free.length);
+  const chosen = room && !busy(room) ? room : "";
+
+  const reset = () => {
+    setOpen(false);
+    setEditId(null);
+    setRoom("");
+    setTitle("");
+    setDate(iso(TODAY));
+    setHour(HOURS[2]);
+  };
+
+  const startEdit = (e: CalEvent) => {
+    setEditId(e.id);
+    setDate(e.date);
+    setHour(e.time ?? HOURS[2]);
+    setRoom(plain(e.place));
+    setTitle(e.title);
+    setOpen(true);
+  };
+
+  const notify = async () => {
+    if (!validDate || !hour.trim()) return toast.error("Elige la fecha (AAAA-MM-DD) y la hora");
+    if (!chosen) return toast.error("Elige un salón");
+
+    const data = {
+      title: title.trim() || `Tutoría de última hora · ${t.name}`,
+      date,
+      time: hour.trim(),
+      place: `Aula ${chosen}`,
+    };
+
+    const snapshot = events;
+    setSaving(true);
+
+    try {
+      if (editId !== null) {
+        setEvents((prev) => prev.map((e) => (e.id === editId ? { ...e, ...data } : e)));
+        const { error } = await updateCalendarEventInDb(editId, {
+          title: data.title,
+          date: data.date,
+          time: data.time,
+          place: data.place,
+        });
+
+        if (error) {
+          setEvents(snapshot);
+          toast.error("No se pudo actualizar en Supabase");
+          return;
+        }
+
+        if (onSync) await onSync();
+        toast.success("Tutoría modificada", {
+          description: `${t.enrolled.length} inscritos notificados del cambio.`,
+        });
+      } else {
+        const newEvt: CalEvent = {
+          id: Date.now(),
+          kind: "tutoria",
+          course: t.name,
+          ...data,
+          by: role,
+          byName: name,
+          confirmed: true,
+          remind: true,
+          lastMinute: true,
+        };
+
+        setEvents((prev) => [...prev, newEvt]);
+        const { error } = await createCalendarEventInDb({
+          kind: "tutoria",
+          title: newEvt.title,
+          course: newEvt.course,
+          date: newEvt.date,
+          time: newEvt.time,
+          place: newEvt.place,
+          by: role,
+          byName: name,
+          userId: currentUserId,
+          confirmed: true,
+          remind: true,
+        });
+
+        if (error) {
+          setEvents(snapshot);
+          toast.error("No se pudo guardar en Supabase");
+          return;
+        }
+
+        if (onSync) await onSync();
+        toast.success("Tutoría programada y estudiantes notificados", {
+          description: `${t.enrolled.length} inscritos · Aula ${chosen} · ${hour.trim()}`,
+        });
+      }
+
+      reset();
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const remove = async (e: CalEvent) => {
+    const snapshot = events;
+    setEvents((prev) => prev.filter((x) => x.id !== e.id));
+    const { error } = await deleteCalendarEventInDb(e.id);
+    if (error) {
+      setEvents(snapshot);
+      toast.error("No se pudo cancelar en Supabase");
+      return;
+    }
+    if (editId === e.id) reset();
+    if (onSync) await onSync();
+    toast("Tutoría cancelada", { description: `${t.enrolled.length} inscritos notificados.` });
+  };
+
+  return (
+    <View style={{ borderRadius: 16, borderWidth: 1, borderColor: c.border, overflow: "hidden" }}>
+      <Pressable onPress={() => (open ? reset() : setOpen(true))} style={{ flexDirection: "row", alignItems: "center", gap: 12, padding: 14 }}>
+        <IconCircle icon={Zap} bg={c.accent} fg={c.accentFg} radius={12} iconSize={20} />
+        <View style={{ flex: 1 }}>
+          <Txt size={14.5} weight="600">Tutoría de última hora</Txt>
+          <Txt size={12.5} muted>Elige un salón libre y avisa a tus estudiantes</Txt>
+        </View>
+        {open ? <ChevronDown size={20} color={c.mutedFg} /> : <ChevronRight size={20} color={c.mutedFg} />}
+      </Pressable>
+
+      {mine.length > 0 && (
+        <View style={{ padding: 14, paddingTop: 12, gap: 8, borderTopWidth: 1, borderTopColor: c.border }}>
+          <Txt size={12} muted style={{ textTransform: "uppercase", letterSpacing: 1 }}>Tus tutorías de última hora</Txt>
+          {mine.map((e) => (
+            <Row key={e.id} gap={8} style={{ backgroundColor: c.muted, borderRadius: 12, padding: 10 }}>
+              <View style={{ flex: 1 }}>
+                <Txt size={13.5} weight="600" numberOfLines={1}>{e.title}</Txt>
+                <Txt size={12} muted numberOfLines={1}>{fmtDate(e.date)} · {e.time} · {e.place}</Txt>
+              </View>
+              <Pressable onPress={() => startEdit(e)} accessibilityLabel="Modificar" style={{ width: 36, height: 36, borderRadius: 18, backgroundColor: c.accent, alignItems: "center", justifyContent: "center" }}><Pencil size={14} color={c.accentFg} /></Pressable>
+              <Pressable onPress={() => void remove(e)} accessibilityLabel="Eliminar" style={{ width: 36, height: 36, borderRadius: 18, backgroundColor: c.card, alignItems: "center", justifyContent: "center" }}><Trash2 size={14} color={c.mutedFg} /></Pressable>
+            </Row>
+          ))}
+        </View>
+      )}
+
+      {open && (
+        <View style={{ padding: 14, paddingTop: 12, gap: 12, borderTopWidth: 1, borderTopColor: c.border }}>
+          <Txt size={14} weight="600">{editId !== null ? "Modificar tutoría" : "Nueva tutoría"}</Txt>
+          <Field value={title} onChangeText={setTitle} placeholder="Tema, ej. Repaso rápido antes del parcial" />
+          <Field value={date} onChangeText={(v) => { setDate(v); setRoom(""); }} placeholder="Fecha AAAA-MM-DD" keyboardType="numbers-and-punctuation" maxLength={10} />
+          <SelectOrType title="Hora" value={hour} onChange={(v) => { setHour(v); setRoom(""); }} options={HOURS.map((h) => ({ label: h, value: h }))} placeholder="Ej. 4:15 – 5:45 p. m." />
+          <View>
+            <Txt size={13} weight="600" style={{ marginBottom: 8 }}>Salones disponibles</Txt>
+            {groups.length === 0 ? (
+              <Txt size={13} muted>No hay salones libres a esa hora.</Txt>
+            ) : (
+              <Select title="Elige un salón libre" placeholder="Elige un salón libre" value={chosen} onChange={setRoom} options={groups.flatMap((g) => g.free.map((r) => ({ label: `Aula ${r}`, value: r, group: g.label })))} />
+            )}
+          </View>
+          <Btn
+            label={saving ? "Guardando…" : chosen ? `${editId !== null ? "Guardar y notificar" : "Reservar"} Aula ${chosen}` : "Elige un salón"}
+            icon={Send}
+            disabled={!chosen || saving}
+            onPress={() => void notify()}
+          />
+        </View>
+      )}
+    </View>
+  );
+}

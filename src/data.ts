@@ -1,0 +1,419 @@
+/* Datos, tipos y lógica pura de GuiaUCAB. */
+export const SEM = "Sep/Ene 26-27";
+export const SEMESTERS = [SEM, "Mar/Jul 25-26"];
+export const COMMON = "Materias comunes";
+export const CAREERS = [
+  "Ing. Informática",
+  "Ing. Civil",
+  "Ing. Industrial",
+  "Administración",
+  "Contaduría",
+  "Derecho",
+  "Comunicación",
+  COMMON,
+];
+
+export const ME = { name: "", id: "", career: "" };
+export const TUTOR_NAME = "";
+export const PREP_NAME = "";
+
+export const COMMON_SUBJECTS = [
+  "Competencia Textual",
+  "Innovación y Emprendimiento",
+  "Identidad y Liderazgo I",
+  "Identidad y Liderazgo II",
+  "Ecología, Ambiente y Sustentabilidad",
+];
+
+export const isCommonCourse = (name: string, career?: string) => {
+  if (career === COMMON || career === "Materia común") return true;
+  const n = name.trim().toLowerCase();
+  if (n.includes("cálculo") || n.includes("calculo") || n.includes("álgebra") || n.includes("algebra") || n.includes("matemática") || n.includes("matematica")) {
+    return false;
+  }
+  return COMMON_SUBJECTS.some((s) => s.toLowerCase() === n);
+};
+
+export const CATALOG: Record<string, { name: string; code: string }[]> = {
+  "Ing. Informática": [
+    { name: "Cálculo I", code: "MAT-101" },
+    { name: "Algoritmos y Programación", code: "INF-120" },
+    { name: "Física General", code: "FIS-110" },
+    { name: "Álgebra Lineal", code: "MAT-201" },
+  ],
+  "Ing. Civil": [
+    { name: "Cálculo I", code: "MAT-101" },
+    { name: "Física General", code: "FIS-110" },
+    { name: "Estática", code: "CIV-210" },
+  ],
+  "Ing. Industrial": [
+    { name: "Cálculo I", code: "MAT-101" },
+    { name: "Álgebra Lineal", code: "MAT-201" },
+    { name: "Química General", code: "QUI-100" },
+  ],
+  "Administración": [
+    { name: "Matemática Financiera", code: "ADM-110" },
+    { name: "Contabilidad I", code: "CON-101" },
+    { name: "Economía", code: "ECO-100" },
+  ],
+  "Contaduría": [
+    { name: "Contabilidad I", code: "CON-101" },
+    { name: "Costos", code: "CON-210" },
+    { name: "Matemática Financiera", code: "ADM-110" },
+  ],
+  "Derecho": [
+    { name: "Introducción al Derecho", code: "DER-101" },
+    { name: "Derecho Civil I", code: "DER-210" },
+    { name: "Derecho Constitucional", code: "DER-220" },
+  ],
+  [COMMON]: [
+    { name: "Competencia Textual", code: "CTX-100" },
+    { name: "Innovación y Emprendimiento", code: "INE-100" },
+    { name: "Identidad y Liderazgo I", code: "IDL-101" },
+    { name: "Identidad y Liderazgo II", code: "IDL-102" },
+    { name: "Ecología, Ambiente y Sustentabilidad", code: "EAS-100" },
+  ],
+  "Comunicación": [
+    { name: "Teoría de la Comunicación", code: "COM-101" },
+    { name: "Redacción", code: "COM-110" },
+    { name: "Fotografía", code: "COM-120" },
+  ],
+};
+
+// Aulas: edificios AR y A4; piso 1 = 10–18, piso 2 = 20–28, piso 3 = 30–38.
+const FLOORS = [
+  { n: 1, from: 10 },
+  { n: 2, from: 20 },
+  { n: 3, from: 30 },
+];
+const BUILDINGS = ["AR", "A4"];
+export const ROOM_GROUPS = BUILDINGS.flatMap((b) =>
+  FLOORS.map((f) => ({
+    label: `${b} · Piso ${f.n}`,
+    rooms: Array.from({ length: 9 }, (_, i) => `${b}-${f.from + i}`),
+  }))
+);
+export const DAYS = ["Lunes", "Martes", "Miércoles", "Jueves", "Viernes"];
+export const HOURS = [
+  "8:00 – 9:30 a. m.",
+  "10:00 – 11:30 a. m.",
+  "2:00 – 3:30 p. m.",
+  "3:00 – 4:30 p. m.",
+  "5:00 – 6:30 p. m.",
+];
+export const PROFS: string[] = [];
+export const PREPS: string[] = [];
+export const SUGGESTED = ["Proyector", "Pizarra y marcadores", "Guías impresas", "Laptops", "Calculadoras"];
+
+export type Stu = { name: string; id: string };
+export type Enrolled = Stu & { date: string };
+export type Meet = { id: number; date: string; present: string[]; summary: string };
+export type Tut = {
+  id: number;
+  name: string;
+  code: string;
+  career: string;
+  sem: string;
+  cap: number;
+  enrolled: Enrolled[];
+  applicants: Stu[];
+  tutor: string | null;
+  prep: string | null;
+  room: string;
+  day: string;
+  hour: string;
+  materials: string[];
+  meets: Meet[];
+  topics: { t: string; done: boolean }[];
+};
+export type UpdateTut = (id: number, patch: Partial<Tut>) => void;
+
+export const base = {
+  applicants: [],
+  tutor: null,
+  prep: null,
+  room: "",
+  day: "",
+  hour: "",
+  materials: [],
+  meets: [],
+  topics: [],
+  sem: SEM,
+};
+
+export const TUTS0: Tut[] = [];
+
+export const sched = (t: Tut) => (t.day ? `${t.day} · ${t.hour}` : "");
+export const attendance = (t: Tut) => {
+  const total = t.meets.length * t.enrolled.length;
+  return total ? Math.round((t.meets.reduce((a, m) => a + m.present.length, 0) / total) * 100) : 0;
+};
+export const staffTuts = (tuts: Tut[], name: string) =>
+  tuts.filter((t) => t.sem === SEM && (t.tutor === name || t.prep === name));
+
+export const studentCourses = (tuts: Tut[], studentId?: string, studentName?: string) => {
+  if (!studentId && !studentName) return [];
+  return [
+    ...new Set(
+      tuts
+        .filter(
+          (t) =>
+            t.sem === SEM &&
+            t.enrolled.some(
+              (e) =>
+                (studentId && String(e.id) === String(studentId)) ||
+                (studentName && e.name === studentName)
+            )
+        )
+        .map((t) => t.name)
+    ),
+  ];
+};
+
+export const inScope = (t: Tut, career: string, sem: string) =>
+  t.sem === sem && (career === "Todas" || t.career === career);
+
+export type R = "student" | "tutor" | "prep" | "coord";
+export type CalKind = "evaluacion" | "tutoria" | "personal";
+export type CalEvent = {
+  id: number;
+  kind: CalKind;
+  title: string;
+  course: string;
+  date: string;
+  time?: string;
+  place?: string;
+  by: R;
+  byName: string;
+  confirmed: boolean;
+  remind?: boolean;
+  lastMinute?: boolean;
+};
+
+/* Fecha real de hoy (a medianoche). */
+export const TODAY = (() => {
+  const n = new Date();
+  return new Date(n.getFullYear(), n.getMonth(), n.getDate());
+})();
+export const iso = (d: Date) =>
+  `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+export const parse = (s: string) => {
+  const parts = s.split("-").map(Number);
+  if (parts.length !== 3 || parts.some(Number.isNaN)) return new Date(TODAY);
+  const [y, m, d] = parts;
+  return new Date(y, m - 1, d);
+};
+export const MONTHS = [
+  "enero",
+  "febrero",
+  "marzo",
+  "abril",
+  "mayo",
+  "junio",
+  "julio",
+  "agosto",
+  "septiembre",
+  "octubre",
+  "noviembre",
+  "diciembre",
+];
+export const DOW = ["dom", "lun", "mar", "mié", "jue", "vie", "sáb"];
+export const fmtDate = (s: string) => {
+  const d = parse(s);
+  return `${DOW[d.getDay()]} ${d.getDate()} ${MONTHS[d.getMonth()].slice(0, 3)}`;
+};
+export const daysFrom = (s: string) => Math.round((parse(s).getTime() - TODAY.getTime()) / 86400000);
+export const when = (s: string) => {
+  const n = daysFrom(s);
+  return n === 0 ? "Hoy" : n === 1 ? "Mañana" : n < 0 ? "Pasó" : `En ${n} días`;
+};
+
+export const KIND: Record<CalKind, { label: string; bg: string; fg: string; dot: string }> = {
+  evaluacion: { label: "Evaluación", bg: "#fbeec7", fg: "#6b4a00", dot: "#f2c14e" },
+  tutoria: { label: "Tutoría", bg: "#e1f1e6", fg: "#1c5a33", dot: "#23703e" },
+  personal: { label: "Personal", bg: "#e8efeb", fg: "#3d4d44", dot: "#8a948f" },
+};
+export const PLURAL: Record<CalKind, string> = {
+  evaluacion: "Evaluaciones",
+  tutoria: "Tutorías",
+  personal: "Personal",
+};
+/** Qué tipos de entrada puede crear cada rol. */
+export const ALLOWED: Record<R, CalKind[]> = {
+  student: ["personal", "evaluacion"],
+  tutor: ["evaluacion"],
+  prep: ["tutoria"],
+  coord: [],
+};
+
+export const inDays = (n: number) => {
+  const d = new Date(TODAY);
+  d.setDate(d.getDate() + n);
+  return iso(d);
+};
+
+export const EVENTS0: CalEvent[] = [];
+
+export const visible = (e: CalEvent, role: R, courses: string[], userName?: string) =>
+  e.kind === "personal"
+    ? role === "student" && (!userName || e.byName === userName)
+    : courses.includes(e.course);
+
+export const canEdit = (e: CalEvent, role: R, userName?: string) => {
+  if (role === "student") return e.by === "student" && (!userName || e.byName === userName);
+  if (role === "tutor") return e.kind === "evaluacion";
+  if (role === "prep") return e.kind === "tutoria";
+  return false;
+};
+
+export const shown = (list: CalEvent[]) =>
+  list.filter(
+    (e) =>
+      e.confirmed ||
+      !list.some((o) => o.confirmed && o.kind === "evaluacion" && o.course === e.course && o.date === e.date)
+  );
+
+export function nextTutoria(events: CalEvent[], courses: string[]) {
+  return events
+    .filter((e) => e.kind === "tutoria" && courses.includes(e.course) && daysFrom(e.date) >= 0)
+    .sort((a, b) => a.date.localeCompare(b.date))[0];
+}
+export function upcomingEvals(events: CalEvent[], courses: string[]) {
+  return shown(
+    events.filter((e) => e.kind === "evaluacion" && courses.includes(e.course) && daysFrom(e.date) >= 0)
+  ).sort((a, b) => a.date.localeCompare(b.date));
+}
+
+export const to24 = (h: number, mer?: string) => (mer === "p" ? (h % 12) + 12 : mer === "a" ? h % 12 : h);
+export const hhmm = (h: number, m: number) => `${String(h).padStart(2, "0")}${String(m).padStart(2, "0")}00`;
+
+export function parseTimes(time?: string): [string, string] | null {
+  if (!time) return null;
+  const toks = [...time.matchAll(/(\d{1,2})(?::(\d{2}))?\s*(?:([ap])\.?\s*m\.?)?/gi)].filter((m) => m[2] || m[3]);
+  if (!toks.length) return null;
+  const t1 = toks[0],
+    t2 = toks[1];
+  const mer2 = t2?.[3]?.toLowerCase();
+  const mer1 = t1[3]?.toLowerCase() ?? mer2;
+  let h1 = to24(+t1[1], mer1);
+  const m1 = +(t1[2] ?? 0);
+  let h2 = t2 ? to24(+t2[1], mer2) : h1 + 1;
+  const m2 = t2 ? +(t2[2] ?? 0) : m1;
+  if (t2 && h2 * 60 + m2 <= h1 * 60 + m1 && !t1[3]) h1 = to24(+t1[1], "a");
+  if (h1 > 23 || h2 > 23) return null;
+  return [hhmm(h1, m1), hhmm(h2, m2)];
+}
+
+export function googleUrl(e: CalEvent) {
+  const cleanDate = /^\d{4}-\d{2}-\d{2}$/.test(e.date) ? e.date : iso(TODAY);
+  const d = cleanDate.replace(/-/g, "");
+  const t = parseTimes(e.time);
+  let dates = `${d}/${d}`;
+  if (t) dates = `${d}T${t[0]}/${d}T${t[1]}`;
+  else {
+    const n = parse(cleanDate);
+    n.setDate(n.getDate() + 1);
+    dates = `${d}/${iso(n).replace(/-/g, "")}`;
+  }
+  const q: Record<string, string> = {
+    action: "TEMPLATE",
+    text: e.kind === "personal" ? e.title : `${e.title} · ${e.course}`,
+    dates,
+    details: `${KIND[e.kind].label}${e.kind === "personal" ? "" : ` de ${e.course}`} · GuiaUCAB`,
+    location: e.place ?? "",
+  };
+  return `https://calendar.google.com/calendar/render?${Object.entries(q)
+    .map(([k, v]) => `${k}=${encodeURIComponent(v)}`)
+    .join("&")}`;
+}
+
+/* ───────────── Roles, material, foro y notificaciones ───────────── */
+
+export type Role = "student" | "tutor" | "prep" | "coord";
+export type Tab = "home" | "material" | "forum" | "agenda" | "enrolled" | "courses" | "tutorias" | "profile";
+
+export const ROLES: Record<Role, { label: string; name: string; sub: string; blurb: string }> = {
+  student: { label: "Estudiante", name: "", sub: "Estudiante UCAB", blurb: "Material, foros y asesorías de tus tutorías inscritas." },
+  tutor: { label: "Profesor", name: "", sub: "Profesor Tutor", blurb: "Publica contenido y guía a tus preparadores y alumnos." },
+  prep: { label: "Preparador", name: "", sub: "Preparador académico", blurb: "Sube diapositivas extra y resuelve dudas de tu grupo." },
+  coord: { label: "Coordinación", name: "", sub: "Gestión de tutorías", blurb: "Controla inscritos y ocupación de cada tutoría." },
+};
+
+export type MType = "Teoría" | "Ejercicios" | "Ejercicios resueltos" | "Video";
+export type Material = {
+  id: number;
+  title: string;
+  type: MType;
+  course: string;
+  by: string;
+  date: string;
+  size: string;
+  url?: string;
+  description?: string;
+};
+export const MTYPES: MType[] = ["Teoría", "Ejercicios", "Ejercicios resueltos", "Video"];
+
+export const MATERIAL0: Material[] = [];
+
+export type Audience = "all" | "prep" | "students" | "tutor";
+export const AUDIENCE: Record<Audience, string> = {
+  all: "Todos",
+  prep: "Solo preparador",
+  students: "Solo estudiantes",
+  tutor: "Solo profesor tutor",
+};
+
+export const canSee = (t: { audience?: Audience; author: string }, role: Role, userName?: string) => {
+  const a = t.audience ?? "all";
+  return (
+    a === "all" ||
+    (userName && t.author === userName) ||
+    (a === "prep" && role === "prep") ||
+    (a === "tutor" && role === "tutor") ||
+    (a === "students" && role === "student")
+  );
+};
+
+export type Thread = {
+  id: number;
+  q: string;
+  img?: string;
+  author: string;
+  course: string;
+  time: string;
+  answers: { by: string; role: string; text: string; img?: string; audio?: string }[];
+  faq?: boolean;
+  audience?: Audience;
+};
+
+export const THREADS0: Thread[] = [];
+
+export type NotifIcon = "bell" | "file" | "message" | "calendar" | "users" | "check";
+export const NOTIFS: Record<Role, { icon: NotifIcon; t: string; d: string }[]> = {
+  student: [],
+  tutor: [],
+  prep: [],
+  coord: [],
+};
+
+export type Profile = { name: string; email: string; phone: string; bio: string; photo?: string };
+export type ChatMsg = {
+  id: number;
+  tutId: number;
+  from: "prep" | "student";
+  name: string;
+  text: string;
+  at: string;
+  seenBy?: string[];
+};
+
+const u = (id: string) =>
+  `https://images.unsplash.com/${id}?crop=entropy&cs=tinysrgb&fit=crop&fm=jpg&q=75&w=700&h=400`;
+export const COURSE_IMG: Record<string, string> = {
+  "Cálculo I": u("photo-1635372722656-389f87a941b7"),
+  "Cálculo II": u("photo-1635372722656-389f87a941b7"),
+  "Algoritmos y Programación": u("photo-1515879218367-8466d910aaa4"),
+  "Física General": u("photo-1633493702341-4d04841df53b"),
+  "Álgebra Lineal": u("photo-1524351543168-8e38787614e9"),
+};
+export const courseImg = (name: string) => COURSE_IMG[name] ?? COURSE_IMG["Física General"];

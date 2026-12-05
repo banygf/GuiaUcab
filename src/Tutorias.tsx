@@ -173,6 +173,7 @@ export function ProgressPanel({
     const { error } = await updateTutoriaInDb(t.id, patch);
     if (error) {
       toast.error("No se pudo guardar en la base de datos");
+      if (onSync) await onSync();
       return;
     }
     if (onSync) await onSync();
@@ -180,18 +181,19 @@ export function ProgressPanel({
       toast.success(okMsg.title, okMsg.desc ? { description: okMsg.desc } : undefined);
   };
 
-  const setMeet = (id: number, p: Partial<Meet>) => {
+  const setMeetLocal = (id: number, p: Partial<Meet>) => {
     const nextMeets = t.meets.map((m) => (m.id === id ? { ...m, ...p } : m));
     update({ meets: nextMeets });
-    void updateTutoriaInDb(t.id, { meets: nextMeets });
+    return nextMeets;
   };
 
-  const toggle = (m: Meet, sid: string) =>
-    setMeet(m.id, {
+  const toggle = (m: Meet, sid: string) => {
+    setMeetLocal(m.id, {
       present: m.present.includes(sid)
         ? m.present.filter((x) => x !== sid)
         : [...m.present, sid],
     });
+  };
 
   const addTopic = async () => {
     if (!topic.trim()) return;
@@ -395,7 +397,8 @@ export function ProgressPanel({
                       <Field
                         multiline
                         value={m.summary}
-                        onChangeText={(v) => setMeet(m.id, { summary: v })}
+                        onChangeText={(v) => setMeetLocal(m.id, { summary: v })}
+                        onBlur={() => void commitPatch({ meets: t.meets })}
                         placeholder="¿Qué se vio en esta sesión?"
                         height={60}
                       />
@@ -477,7 +480,7 @@ export function ProgressPanel({
                         </View>
                         {canMark && (
                           <Btn
-                            label="Guardar asistencia"
+                            label="Guardar resumen y asistencia"
                             height={40}
                             size={13.5}
                             style={{ marginTop: 8 }}
@@ -485,7 +488,7 @@ export function ProgressPanel({
                               void commitPatch(
                                 { meets: t.meets },
                                 {
-                                  title: "Asistencia guardada",
+                                  title: "Sesión guardada",
                                   desc: `${m.present.length} de ${t.enrolled.length} presentes · ${m.date}`,
                                 }
                               )
@@ -621,10 +624,13 @@ export function TutorChat({
 
   useEffect(() => {
     if (!open) return;
-    const incomingIds = mine.filter((m) => !isOwn(m)).map((m) => m.id);
-    if (incomingIds.length === 0) return;
+    const unseen = mine.filter(
+      (m) => !isOwn(m) && !seenIds.includes(m.id) && !m.seenBy?.includes(viewer)
+    );
+    if (unseen.length === 0) return;
 
-    setSeenIds((prev) => Array.from(new Set([...prev, ...incomingIds])));
+    const unseenIds = unseen.map((m) => m.id);
+    setSeenIds((prev) => Array.from(new Set([...prev, ...unseenIds])));
     setMsgs(
       msgs.map((m) =>
         m.tutId === t.id && !isOwn(m) && !m.seenBy?.includes(viewer)
@@ -642,15 +648,18 @@ export function TutorChat({
     const clean = text.trim();
     if (!clean) return;
     setText("");
+    const optimisticId = Date.now();
     const optimistic: ChatMsg = {
-      id: Date.now(),
+      id: optimisticId,
       tutId: t.id,
       from: as,
       name,
       text: clean,
       at: "ahora",
+      seenBy: [viewer],
     };
-    setMsgs([...msgs, optimistic]);
+    const nextMsgs = [...msgs, optimistic];
+    setMsgs(nextMsgs);
     setTimeout(() => box.current?.scrollToEnd({ animated: true }), 50);
 
     const { error } = await insertChatMessageInDb({
@@ -661,6 +670,7 @@ export function TutorChat({
       text: clean,
     });
     if (error) {
+      setMsgs(msgs);
       toast.error("No se pudo guardar el mensaje");
       return;
     }
@@ -857,30 +867,40 @@ export function StudentTutorias({
     );
   }, [tuts, currentUserName]);
 
-  const enrolledCoursesInSem = useMemo(() => {
-    return new Set(
-      tuts
-        .filter(
-          (t) =>
-            t.sem === SEM &&
-            t.enrolled.some(
-              (e) =>
-                String(e.id) === studentKey ||
-                (currentUserName && e.name === currentUserName)
-            )
-        )
-        .map((t) => t.name.toLowerCase())
-    );
+  const enrolledCourseProfessorMap = useMemo(() => {
+    const map = new Map<string, { tutId: number; tutor: string | null }>();
+    tuts
+      .filter(
+        (t) =>
+          t.sem === SEM &&
+          t.enrolled.some(
+            (e) =>
+              String(e.id) === studentKey ||
+              (currentUserName && e.name === currentUserName)
+          )
+      )
+      .forEach((t) => {
+        map.set(t.name.toLowerCase(), { tutId: t.id, tutor: t.tutor ?? null });
+      });
+    return map;
   }, [tuts, studentKey, currentUserName]);
 
   const enroll = async (t: Tut) => {
+    if (t.enrolled.length >= t.cap) {
+      return toast.error("Esta sección ya no tiene cupos disponibles");
+    }
     if (currentUserName && teachingCoursesInSem.has(t.name.toLowerCase())) {
       return toast.error(
         "No puedes inscribirte en una materia que ya impartes este semestre"
       );
     }
-    if (enrolledCoursesInSem.has(t.name.toLowerCase())) {
-      return toast.error("Ya estás inscrito en esta materia este semestre");
+    const existingEnrolled = enrolledCourseProfessorMap.get(t.name.toLowerCase());
+    if (existingEnrolled && existingEnrolled.tutId !== t.id) {
+      return toast.error(
+        existingEnrolled.tutor
+          ? `Ya inscribiste ${t.name} con ${existingEnrolled.tutor}; no puedes inscribirte en otra sección`
+          : `Ya estás inscrito en otra sección de ${t.name} este semestre`
+      );
     }
 
     update(t.id, {
@@ -1006,8 +1026,13 @@ export function StudentTutorias({
           const isTeacherOfCourse = Boolean(
             currentUserName && teachingCoursesInSem.has(t.name.toLowerCase())
           );
-          const alreadyEnrolledInCourse =
-            !isIn && enrolledCoursesInSem.has(t.name.toLowerCase());
+          const enrolledInSameCourse = enrolledCourseProfessorMap.get(
+            t.name.toLowerCase()
+          );
+          const alreadyEnrolledInOtherSection =
+            !isIn &&
+            Boolean(enrolledInSameCourse && enrolledInSameCourse.tutId !== t.id);
+
           const applied = t.applicants.some(
             (a) =>
               String(a.id) === studentKey ||
@@ -1062,9 +1087,13 @@ export function StudentTutorias({
                         size={13.5}
                         onPress={() => void leave(t)}
                       />
-                    ) : alreadyEnrolledInCourse ? (
+                    ) : alreadyEnrolledInOtherSection ? (
                       <Pill
-                        label="Ya inscrito en otra sección de esta materia"
+                        label={
+                          enrolledInSameCourse?.tutor
+                            ? `Ya inscrito con ${enrolledInSameCourse.tutor}`
+                            : "Ya inscrito en otra sección"
+                        }
                         bg={c.secondary}
                         fg={c.secondaryFg}
                         size={13}
@@ -1078,7 +1107,7 @@ export function StudentTutorias({
                         onPress={() => void enroll(t)}
                       />
                     )}
-                    {!t.prep && !isIn && (
+                    {!t.prep && !isIn && !alreadyEnrolledInOtherSection && (
                       <Btn
                         label={
                           applied ? "Postulado · retirar" : "Postularme a preparador"
@@ -1102,7 +1131,7 @@ export function StudentTutorias({
                     )}
                   </Row>
                 )}
-                {!t.prep && !isTeacherOfCourse && (
+                {!t.prep && !isTeacherOfCourse && !alreadyEnrolledInOtherSection && (
                   <Txt size={12} muted>
                     {t.applicants.length} postulante(s) a preparador · la coordinación
                     elegirá uno.
@@ -1330,6 +1359,12 @@ export function CoordHome({
   const [q, setQ] = useState("");
   const openCourse = useOpenCourse();
   const { w, onLayout } = useWidth();
+
+  const semOptions = useMemo(
+    () => Array.from(new Set([SEM, ...tuts.map((t) => t.sem)])),
+    [tuts]
+  );
+
   const rows = tuts.filter((t) => inScope(t, career, sem));
   const total = rows.reduce((a, t) => a + t.enrolled.length, 0);
   const pending = rows.filter((t) => !t.tutor || !t.prep).length;
@@ -1369,7 +1404,7 @@ export function CoordHome({
             <Select
               value={sem}
               onChange={setSem}
-              options={[SEM].map((s) => ({ label: s, value: s }))}
+              options={semOptions.map((s) => ({ label: s, value: s }))}
               title="Semestre"
               round
               style={{ minHeight: 28, paddingHorizontal: 10 }}
@@ -1540,6 +1575,19 @@ export function ManageTut({
   const [prep, setPrep] = useState(t.prep ?? "");
   const [mats, setMats] = useState(t.materials);
   const [custom, setCustom] = useState("");
+
+  useEffect(() => {
+    setRoom(t.room || "");
+    setDay(t.day || DAYS[0]);
+    setHour(t.hour || HOURS[0]);
+    setTutor(t.tutor ?? "");
+    setCname(t.name);
+    setCcode(t.code);
+    setCcap(String(t.cap));
+    setPrep(t.prep ?? "");
+    setMats(t.materials);
+  }, [t.id]);
+
   const addMat = (m: string) => {
     const v = m.trim();
     if (v && !mats.includes(v)) setMats([...mats, v]);
@@ -1552,31 +1600,53 @@ export function ManageTut({
     personName: string,
     roleLabel: "tutor" | "preparador"
   ) => {
-    const clean = personName.trim();
+    const clean = personName.trim().toLowerCase();
     if (!clean) return null;
 
-    const sameCourseTwice = allTuts.some(
-      (other) =>
-        other.id !== t.id &&
-        other.sem === t.sem &&
-        other.name.toLowerCase() === targetCourseName &&
-        (other.tutor === clean || other.prep === clean)
-    );
-    if (sameCourseTwice) {
-      return `${clean} ya está asignado a esta materia en este semestre.`;
-    }
+    if (roleLabel === "tutor") {
+      const assignedAsPrep = allTuts.some(
+        (other) =>
+          other.sem === t.sem &&
+          other.prep?.trim().toLowerCase() === clean
+      );
+      if (assignedAsPrep) {
+        return `${personName.trim()} ya tiene rol de preparador en este semestre y no puede asignarse como profesor tutor.`;
+      }
 
-    if (roleLabel === "preparador") {
-      const samePrepInCourse = allTuts.some(
+      const sameProfSameSchedule = allTuts.some(
         (other) =>
           other.id !== t.id &&
           other.sem === t.sem &&
           other.name.toLowerCase() === targetCourseName &&
-          other.prep === clean
+          other.tutor?.trim().toLowerCase() === clean &&
+          other.day.toLowerCase() === (day || DAYS[0]).toLowerCase() &&
+          other.hour.toLowerCase() === (hour.trim() || HOURS[0]).toLowerCase()
       );
-      if (samePrepInCourse) {
-        return `${clean} ya es preparador de otra sección de esta materia este semestre.`;
+      if (sameProfSameSchedule) {
+        return `${personName.trim()} ya dicta otra sección de ${cname.trim() || t.name} en ese mismo horario. Usa otro horario u otro profesor.`;
       }
+
+      return null;
+    }
+
+    const assignedAsTutor = allTuts.some(
+      (other) =>
+        other.sem === t.sem &&
+        other.tutor?.trim().toLowerCase() === clean
+    );
+    if (assignedAsTutor) {
+      return `${personName.trim()} es profesor tutor en este semestre y no puede asignarse como preparador.`;
+    }
+
+    const samePrepInCourse = allTuts.some(
+      (other) =>
+        other.id !== t.id &&
+        other.sem === t.sem &&
+        other.name.toLowerCase() === targetCourseName &&
+        other.prep?.trim().toLowerCase() === clean
+    );
+    if (samePrepInCourse) {
+      return `${personName.trim()} ya es preparador de otra sección de esta materia este semestre.`;
     }
 
     return null;
@@ -1620,6 +1690,7 @@ export function ManageTut({
           (error as any)?.message ??
           "Verifica las columnas de la tabla tutorias en Supabase.",
       });
+      if (onSync) await onSync();
       return;
     }
     if (onSync) await onSync();
@@ -1630,6 +1701,11 @@ export function ManageTut({
 
   const choose = async (n: string | null) => {
     if (n) {
+      if (tutor.trim() && tutor.trim().toLowerCase() === n.trim().toLowerCase()) {
+        return toast.error(
+          "El tutor (profesor) y el preparador (estudiante) deben ser personas distintas."
+        );
+      }
       const err = validatePersonForCourse(n, "preparador");
       if (err) return toast.error(err);
     }
@@ -1640,6 +1716,7 @@ export function ManageTut({
       toast.error("No se pudo actualizar el preparador", {
         description: (error as any)?.message ?? "Error al guardar en Supabase.",
       });
+      if (onSync) await onSync();
       return;
     }
     if (onSync) await onSync();
@@ -1925,21 +2002,25 @@ export function CoordTutorias({
 
   const list = tuts.filter((t) => inScope(t, career, SEM));
   const careerForForm = career === "Todas" ? fCareer : career;
-  const subjects = CATALOG[careerForForm];
-  const manual = fCode === "__manual";
+  const subjects = CATALOG[careerForForm] ?? [];
+  const manual = fCode === "__manual" || subjects.length === 0;
   const code =
-    manual || subjects.some((s) => s.code === fCode) ? fCode : subjects[0].code;
+    manual || subjects.some((s) => s.code === fCode)
+      ? fCode || "__manual"
+      : subjects[0].code;
 
   const publish = async () => {
     const subj = manual
       ? { name: fName.trim(), code: fManualCode.trim() || "—" }
-      : subjects.find((s) => s.code === code)!;
-    if (!subj.name) return toast.error("Escribe el nombre de la materia");
+      : subjects.find((s) => s.code === code);
+    if (!subj?.name) return toast.error("Escribe el nombre de la materia");
 
     const capNum = Math.max(1, Number(fCap) || 1);
+    const tempId = Date.now();
+    const snapshot = tuts;
     const newTut: Tut = {
       ...base,
-      id: Date.now(),
+      id: tempId,
       name: subj.name,
       code: subj.code,
       career: careerForForm,
@@ -1952,7 +2033,7 @@ export function CoordTutorias({
     setFManualCode("");
     setFCode("");
 
-    const { error } = await createTutoriaInDb({
+    const { data: created, error } = await createTutoriaInDb({
       name: subj.name,
       code: subj.code,
       career: careerForForm,
@@ -1963,10 +2044,17 @@ export function CoordTutorias({
       hour: HOURS[0],
     });
     if (error) {
+      setTuts(snapshot);
       toast.error("No se pudo guardar en Supabase", {
         description: (error as any)?.message ?? "Error al publicar la tutoría.",
       });
       return;
+    }
+    if (created?.id_tutoria) {
+      setTuts([
+        ...snapshot,
+        { ...newTut, id: Number(created.id_tutoria) },
+      ]);
     }
     if (onSync) await onSync();
     toast.success("Tutoría publicada", {

@@ -30,7 +30,7 @@ function Hero({
   name,
 }: {
   role: Role;
-  go: (t: Tab) => void;
+  go: (t: Tab, course?: string) => void;
   events: CalEvent[];
   courses: string[];
   tuts: Tut[];
@@ -173,7 +173,7 @@ export function HomeView({
   onSwitch,
 }: {
   role: Role;
-  go: (t: Tab) => void;
+  go: (t: Tab, course?: string) => void;
   tuts: Tut[];
   items: Material[];
   threads: Thread[];
@@ -327,19 +327,27 @@ export function HomeView({
               <Txt size={13} muted style={{ padding: 14 }}>Aún no hay material publicado en tus materias.</Txt>
             ) : (
               mat.map((m, i) => {
-                const S = typeStyle[m.type];
+                const fallbackStyle = Object.values(typeStyle)[0];
+                const S =
+                  typeStyle[m.type] ??
+                  typeStyle[(m.type ?? "").toLowerCase() as keyof typeof typeStyle] ??
+                  fallbackStyle;
+                const IconComp = S?.icon;
                 return (
                   <View key={m.id}>
                     {i > 0 && <Divider />}
-                    <Row gap={12} style={{ padding: 12 }}>
-                      <View style={{ width: 40, height: 40, borderRadius: 12, backgroundColor: S.bg, alignItems: "center", justifyContent: "center" }}>
-                        <S.icon size={18} color={S.fg} />
-                      </View>
-                      <View style={{ flex: 1 }}>
-                        <Txt size={14} weight="600" numberOfLines={1}>{m.title}</Txt>
-                        <Txt size={12} muted numberOfLines={1}>{m.course} · {m.date}</Txt>
-                      </View>
-                    </Row>
+                    <Pressable onPress={() => go("material", m.course)}>
+                      <Row gap={12} style={{ padding: 12 }}>
+                        <View style={{ width: 40, height: 40, borderRadius: 12, backgroundColor: S?.bg ?? c.secondary, alignItems: "center", justifyContent: "center" }}>
+                          {IconComp && <IconComp size={18} color={S?.fg ?? c.primary} />}
+                        </View>
+                        <View style={{ flex: 1 }}>
+                          <Txt size={14} weight="600" numberOfLines={1}>{m.title}</Txt>
+                          <Txt size={12} muted numberOfLines={1}>{m.course} · {m.date}</Txt>
+                        </View>
+                        <ChevronRight size={16} color={c.mutedFg} />
+                      </Row>
+                    </Pressable>
                   </View>
                 );
               })

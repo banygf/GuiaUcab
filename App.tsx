@@ -1,5 +1,15 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { AppState, Pressable, ScrollView, Text, View, useColorScheme } from "react-native";
+import {
+  AppState,
+  KeyboardAvoidingView,
+  Platform,
+  Pressable,
+  RefreshControl,
+  ScrollView,
+  Text,
+  View,
+  useColorScheme,
+} from "react-native";
 import { StatusBar } from "expo-status-bar";
 import { SafeAreaProvider, useSafeAreaInsets } from "react-native-safe-area-context";
 import {
@@ -42,10 +52,10 @@ import { fetchChatMessagesFromDb, fetchTutoriasFromDb } from "./src/tutoriasDb";
 import { fetchMaterialsFromDb } from "./src/materialDb";
 import { fetchForumThreadsFromDb } from "./src/forumDb";
 import { fetchCalendarEventsFromDb } from "./src/calendarDb";
+import { useNotificaciones, type Notificacion } from "./src/notificaciones";
 import {
   EVENTS0,
   MATERIAL0,
-  NOTIFS,
   ROLES,
   THREADS0,
   TUTS0,
@@ -98,17 +108,108 @@ const NOTIF_ICON: Record<NotifIcon, LucideIcon> = {
   check: Check,
 };
 
+const getNotifIcon = (n: Notificacion): LucideIcon => {
+  const txt = `${n.titulo} ${n.detalle}`.toLowerCase();
+  if (
+    txt.includes("foro") ||
+    txt.includes("mensaje") ||
+    txt.includes("duda") ||
+    txt.includes("chat")
+  ) {
+    return NOTIF_ICON.message;
+  }
+  if (
+    txt.includes("material") ||
+    txt.includes("guía") ||
+    txt.includes("guia") ||
+    txt.includes("resumen")
+  ) {
+    return NOTIF_ICON.file;
+  }
+  if (
+    txt.includes("calendario") ||
+    txt.includes("sesión") ||
+    txt.includes("sesion") ||
+    txt.includes("horario") ||
+    txt.includes("recordatorio")
+  ) {
+    return NOTIF_ICON.calendar;
+  }
+  if (
+    txt.includes("inscripci") ||
+    txt.includes("postulaci") ||
+    txt.includes("sección") ||
+    txt.includes("seccion")
+  ) {
+    return NOTIF_ICON.users;
+  }
+  if (txt.includes("aprob") || txt.includes("asistencia") || txt.includes("complet")) {
+    return NOTIF_ICON.check;
+  }
+  return NOTIF_ICON.bell;
+};
+
+const getNotifCourse = (n: Notificacion, allTuts: Tut[]): string | null => {
+  const txt = `${n.titulo} ${n.detalle}`.toLowerCase();
+  const sortedNames = [...new Set(allTuts.map((t) => t.name))].sort(
+    (a, b) => b.length - a.length
+  );
+  for (const courseName of sortedNames) {
+    if (txt.includes(courseName.toLowerCase())) {
+      return courseName;
+    }
+  }
+  return null;
+};
+
+const getNotifTargetTab = (n: Notificacion, currentRole: Role): Tab | null => {
+  const txt = `${n.titulo} ${n.detalle}`.toLowerCase();
+
+  if (currentRole === "coord") {
+    if (txt.includes("inscripci") || txt.includes("inscrit")) return "enrolled";
+    return "courses";
+  }
+
+  if (txt.includes("material") || txt.includes("guía") || txt.includes("guia")) {
+    return "material";
+  }
+  if (txt.includes("foro") || txt.includes("duda") || txt.includes("respuesta")) {
+    return "forum";
+  }
+  if (
+    txt.includes("calendario") ||
+    txt.includes("horario") ||
+    txt.includes("recordatorio") ||
+    txt.includes("exprés") ||
+    txt.includes("expres")
+  ) {
+    return "agenda";
+  }
+  if (
+    txt.includes("tutor") ||
+    txt.includes("chat") ||
+    txt.includes("mensaje") ||
+    txt.includes("postulaci") ||
+    txt.includes("inscripci") ||
+    txt.includes("asistencia")
+  ) {
+    return "tutorias";
+  }
+  return null;
+};
+
 const mapDbRoleToRole = (dbRole: string): Role | null => {
   const normalized = dbRole.trim().toLowerCase();
-  if (normalized === "estudiante") return "student";
-  if (normalized === "preparador") return "prep";
+  if (normalized === "estudiante" || normalized === "student") return "student";
+  if (normalized === "preparador" || normalized === "prep") return "prep";
   if (normalized === "profesor" || normalized === "tutor") return "tutor";
   if (
     normalized === "coordinación" ||
     normalized === "coordinacion" ||
     normalized === "coord"
-  )
+  ) {
     return "coord";
+  }
   return null;
 };
 
@@ -131,6 +232,16 @@ function Root() {
   const [openCourse, setOpenCourse] = useState<string | null>(null);
   const [focusCourse, setFocusCourse] = useState<string | null>(null);
   const [notifOpen, setNotifOpen] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
+
+  const {
+    notificaciones,
+    noLeidas,
+    tieneSinLeer,
+    recargar: recargarNotifs,
+    marcarComoLeida,
+    marcarTodasComoLeidas,
+  } = useNotificaciones(currentUser?.id);
 
   const [chats, setChats] = useState<ChatMsg[]>([]);
   const [items, setItems] = useState(MATERIAL0);
@@ -139,6 +250,18 @@ function Root() {
   const [tuts, setTuts] = useState<Tut[]>(TUTS0);
   const [coordCareer, setCoordCareer] = useState("Todas");
 
+  const [profiles, setProfiles] = useState<Record<Role, Profile>>(() => {
+    return (Object.keys(ROLES) as Role[]).reduce((acc, r) => {
+      acc[r] = {
+        name: ROLES[r].name,
+        email: "",
+        phone: "",
+        bio: ROLES[r].blurb,
+      };
+      return acc;
+    }, {} as Record<Role, Profile>);
+  });
+
   const updateTut = useCallback(
     (id: number, patch: Partial<Tut>) =>
       setTuts((prev) => prev.map((t) => (t.id === id ? { ...t, ...patch } : t))),
@@ -146,15 +269,22 @@ function Root() {
   );
 
   const syncAll = useCallback(async () => {
-    const [dbTuts, dbChats, dbMaterials, dbThreads, dbEvents] = await Promise.all([
+    const results = await Promise.allSettled([
       fetchTutoriasFromDb(),
       fetchChatMessagesFromDb(),
       fetchMaterialsFromDb(),
       fetchForumThreadsFromDb(),
       fetchCalendarEventsFromDb(),
     ]);
-    if (dbTuts.length > 0) setTuts(dbTuts);
-    if (dbChats.length > 0) {
+
+    const [tutsRes, chatsRes, matsRes, threadsRes, eventsRes] = results;
+
+    if (tutsRes.status === "fulfilled" && tutsRes.value.length > 0) {
+      setTuts(tutsRes.value);
+    }
+
+    if (chatsRes.status === "fulfilled" && chatsRes.value.length > 0) {
+      const dbChats = chatsRes.value;
       setChats((prev) => {
         const prevSeenMap = new Map<number, string[]>();
         prev.forEach((m) => {
@@ -168,10 +298,126 @@ function Root() {
         }));
       });
     }
-    if (dbMaterials.length > 0) setItems(dbMaterials);
-    if (dbThreads.length > 0) setThreads(dbThreads);
-    if (dbEvents.length > 0) setEvents(dbEvents);
+
+    if (matsRes.status === "fulfilled" && matsRes.value.length > 0) {
+      setItems(matsRes.value);
+    }
+
+    if (threadsRes.status === "fulfilled" && threadsRes.value.length > 0) {
+      setThreads(threadsRes.value);
+    }
+
+    if (eventsRes.status === "fulfilled" && eventsRes.value.length > 0) {
+      setEvents(eventsRes.value);
+    }
   }, []);
+
+  const enter = useCallback((r: Role) => {
+    setRole(r);
+    setTab("home");
+    setOpenCourse(null);
+    setFocusCourse(null);
+    setNotifOpen(false);
+  }, []);
+
+  const handleLoginSuccess = useCallback(
+    async ({ usuario, roles }: LoginPayload) => {
+      const mapped = Array.from(
+        new Set(roles.map(mapDbRoleToRole).filter((r): r is Role => r !== null))
+      );
+
+      if (mapped.length === 0) {
+        toast("Este correo no tiene roles asignados");
+        return;
+      }
+
+      const dbUserId = Number((usuario as any).id_usuario ?? (usuario as any).id ?? 1);
+      setCurrentUser({
+        id: dbUserId,
+        name: usuario.nombre,
+        email: usuario.correo,
+      });
+
+      setUserRoles(mapped);
+      const initialRole: Role = mapped.includes("student") ? "student" : mapped[0];
+
+      setProfiles((prev) => {
+        const next = { ...prev };
+        mapped.forEach((r) => {
+          next[r] = {
+            ...next[r],
+            name: usuario.nombre,
+            email: usuario.correo,
+            bio: (usuario as any).bio ?? next[r].bio,
+            photo: (usuario as any).foto_url ?? next[r].photo,
+          };
+        });
+        return next;
+      });
+
+      setLanding(false);
+      enter(initialRole);
+      await syncAll();
+    },
+    [enter, syncAll]
+  );
+
+  // Restaurar sesión activa de Supabase al abrir la app
+  useEffect(() => {
+    let active = true;
+
+    const restoreSession = async () => {
+      try {
+        const {
+          data: { session },
+        } = await supabase.auth.getSession();
+
+        const email = session?.user?.email?.trim().toLowerCase();
+        if (!email || !active) return;
+
+        const { data: usuario } = await supabase
+          .from("usuarios")
+          .select("*")
+          .eq("correo", email)
+          .maybeSingle();
+
+        if (!usuario || !active) return;
+
+        const userId = Number((usuario as any).id_usuario ?? (usuario as any).id);
+        let roleNames: string[] = [];
+
+        if (!Number.isNaN(userId)) {
+          const { data: ur } = await supabase
+            .from("usuario_roles")
+            .select("roles(nombre_rol)")
+            .eq("id_usuario", userId);
+
+          if (ur && ur.length > 0) {
+            roleNames = ur
+              .map((row: any) =>
+                Array.isArray(row.roles) ? row.roles[0]?.nombre_rol : row.roles?.nombre_rol
+              )
+              .filter((x): x is string => typeof x === "string" && x.length > 0);
+          }
+        }
+
+        if (roleNames.length === 0 && typeof (usuario as any).rol === "string") {
+          roleNames = [(usuario as any).rol];
+        }
+
+        if (roleNames.length > 0 && active) {
+          await handleLoginSuccess({ usuario, roles: roleNames });
+        }
+      } catch {
+        // Si falla la restauración silenciosa, el usuario inicia sesión normalmente
+      }
+    };
+
+    void restoreSession();
+    return () => {
+      active = false;
+    };
+  }, [handleLoginSuccess]);
 
   useEffect(() => {
     void syncAll();
@@ -229,6 +475,7 @@ function Root() {
     const appStateSub = AppState.addEventListener("change", (nextState) => {
       if (nextState === "active") {
         void syncAll();
+        void recargarNotifs();
       }
     });
 
@@ -236,7 +483,7 @@ function Root() {
       appStateSub.remove();
       void supabase.removeChannel(channel);
     };
-  }, [role, syncAll]);
+  }, [role, syncAll, recargarNotifs]);
 
   const activeName = role ? currentUser?.name ?? ROLES[role].name : "";
 
@@ -254,86 +501,57 @@ function Root() {
     [tuts, role, activeName, currentUser?.id]
   );
 
-  const [profiles, setProfiles] = useState<Record<Role, Profile>>(() => {
-    return (Object.keys(ROLES) as Role[]).reduce((acc, r) => {
-      acc[r] = {
-        name: ROLES[r].name,
-        email: "",
-        phone: "",
-        bio: ROLES[r].blurb,
-      };
-      return acc;
-    }, {} as Record<Role, Profile>);
-  });
-
-  useEffect(() => {
-    setOpenCourse(null);
-  }, [tab, role]);
-
   const goTab = useCallback(
-    (t: Tab) => {
-      setFocusCourse(null);
+    (t: Tab, course?: string) => {
+      setOpenCourse(null);
+      setFocusCourse(course ?? null);
       setNotifOpen(false);
       setTab(t);
-      if (t === "tutorias" || t === "agenda" || t === "courses" || t === "enrolled") {
+      if (
+        t === "tutorias" ||
+        t === "agenda" ||
+        t === "courses" ||
+        t === "enrolled" ||
+        t === "forum" ||
+        t === "material"
+      ) {
         void syncAll();
       }
     },
     [syncAll]
   );
 
-  const enter = (r: Role) => {
-    setRole(r);
-    setTab("home");
-    setNotifOpen(false);
-  };
+  const openCourseDirectly = useCallback(
+    (courseName: string) => {
+      setNotifOpen(false);
+      setFocusCourse(null);
+      setTab("tutorias");
+      setOpenCourse(courseName);
+      scroll.current?.scrollTo({ y: 0, animated: false });
+      void syncAll();
+    },
+    [syncAll]
+  );
+
+  const onRefresh = useCallback(async () => {
+    setRefreshing(true);
+    try {
+      await Promise.allSettled([syncAll(), recargarNotifs()]);
+    } finally {
+      setRefreshing(false);
+    }
+  }, [syncAll, recargarNotifs]);
 
   const logout = () => {
+    void supabase.auth.signOut();
     setRole(null);
     setUserRoles([]);
     setCurrentUser(null);
+    setTab("home");
     setOpenCourse(null);
     setFocusCourse(null);
     setLanding(false);
     setNotifOpen(false);
-  };
-
-  const handleLoginSuccess = async ({ usuario, roles }: LoginPayload) => {
-    const mapped = roles
-      .map(mapDbRoleToRole)
-      .filter((r): r is Role => r !== null);
-
-    if (mapped.length === 0) {
-      toast("Este correo no tiene roles asignados");
-      return;
-    }
-
-    const dbUserId = Number((usuario as any).id_usuario ?? (usuario as any).id ?? 1);
-    setCurrentUser({
-      id: dbUserId,
-      name: usuario.nombre,
-      email: usuario.correo,
-    });
-
-    setUserRoles(mapped);
-    const initialRole: Role = mapped.includes("student") ? "student" : mapped[0];
-
-    setProfiles((prev) => {
-      const next = { ...prev };
-      mapped.forEach((r) => {
-        next[r] = {
-          ...next[r],
-          name: usuario.nombre,
-          email: usuario.correo,
-          bio: (usuario as any).bio ?? next[r].bio,
-          photo: (usuario as any).foto_url ?? next[r].photo,
-        };
-      });
-      return next;
-    });
-
-    enter(initialRole);
-    await syncAll();
   };
 
   const hasDualRole = userRoles.includes("student") && userRoles.includes("prep");
@@ -373,6 +591,7 @@ function Root() {
       alignItems: "center" as const,
       justifyContent: "center" as const,
     };
+
     body = (
       <View style={{ flex: 1, backgroundColor: c.bg }}>
         <Row
@@ -405,24 +624,41 @@ function Root() {
             </View>
           </View>
           <Pressable
-            onPress={() => setNotifOpen(!notifOpen)}
-            accessibilityLabel="Notificaciones"
+            onPress={() => {
+              const next = !notifOpen;
+              setNotifOpen(next);
+              if (next) void recargarNotifs();
+            }}
+            accessibilityLabel={
+              tieneSinLeer
+                ? `Notificaciones, ${noLeidas} sin leer`
+                : "Notificaciones"
+            }
             style={circle}
           >
             <Bell size={18} color={c.fg} />
-            <View
-              style={{
-                position: "absolute",
-                top: 6,
-                right: 6,
-                width: 10,
-                height: 10,
-                borderRadius: 5,
-                backgroundColor: c.accent,
-                borderWidth: 2,
-                borderColor: c.card,
-              }}
-            />
+            {tieneSinLeer && (
+              <View
+                style={{
+                  position: "absolute",
+                  top: -2,
+                  right: -2,
+                  minWidth: 18,
+                  height: 18,
+                  borderRadius: 9,
+                  backgroundColor: "#EF4444",
+                  borderWidth: 2,
+                  borderColor: c.card,
+                  alignItems: "center",
+                  justifyContent: "center",
+                  paddingHorizontal: 3,
+                }}
+              >
+                <Text style={{ color: "#FFFFFF", fontSize: 9.5, fontWeight: "700" }}>
+                  {noLeidas > 9 ? "9+" : noLeidas}
+                </Text>
+              </View>
+            )}
           </Pressable>
           <Pressable
             onPress={() => {
@@ -464,7 +700,8 @@ function Root() {
                 position: "absolute",
                 right: 20,
                 top: insets.top + 68,
-                width: 300,
+                width: 310,
+                maxHeight: 380,
                 zIndex: 30,
                 backgroundColor: c.card,
                 borderRadius: 24,
@@ -477,236 +714,326 @@ function Root() {
                 elevation: 10,
               }}
             >
-              <Text
+              <Row
                 style={{
+                  justifyContent: "space-between",
                   paddingHorizontal: 12,
                   paddingTop: 8,
-                  paddingBottom: 4,
-                  color: c.mutedFg,
-                  fontSize: 12,
-                  letterSpacing: 1,
-                  textTransform: "uppercase",
+                  paddingBottom: 6,
                 }}
               >
-                Notificaciones
-              </Text>
-              {NOTIFS[role].map((n, i) => {
-                const I = NOTIF_ICON[n.icon];
-                return (
-                  <Row key={i} gap={12} style={{ padding: 12, alignItems: "flex-start" }}>
-                    <View
+                <Text
+                  style={{
+                    color: c.mutedFg,
+                    fontSize: 12,
+                    letterSpacing: 1,
+                    textTransform: "uppercase",
+                  }}
+                >
+                  Notificaciones {tieneSinLeer ? `(${noLeidas})` : ""}
+                </Text>
+                {tieneSinLeer && (
+                  <Pressable onPress={() => void marcarTodasComoLeidas()}>
+                    <Text
                       style={{
-                        width: 36,
-                        height: 36,
-                        borderRadius: 12,
-                        backgroundColor: c.secondary,
-                        alignItems: "center",
-                        justifyContent: "center",
+                        color: c.primary,
+                        fontSize: 11.5,
+                        fontWeight: "600",
                       }}
                     >
-                      <I size={16} color={c.secondaryFg} />
-                    </View>
-                    <View style={{ flex: 1 }}>
-                      <Txt size={13.5} weight="600">
-                        {n.t}
-                      </Txt>
-                      <Txt size={12} muted>
-                        {n.d}
-                      </Txt>
-                    </View>
-                  </Row>
-                );
-              })}
+                      Marcar leídas
+                    </Text>
+                  </Pressable>
+                )}
+              </Row>
+
+              <ScrollView style={{ maxHeight: 310 }} showsVerticalScrollIndicator={false}>
+                {notificaciones.length === 0 ? (
+                  <View style={{ padding: 16, alignItems: "center" }}>
+                    <Txt size={13} muted>
+                      No tienes notificaciones por ahora
+                    </Txt>
+                  </View>
+                ) : (
+                  notificaciones.map((n) => {
+                    const I = getNotifIcon(n);
+                    const sinLeer = !n.leida;
+                    const targetCourse = getNotifCourse(n, tuts);
+                    const targetTab = getNotifTargetTab(n, role);
+                    return (
+                      <Pressable
+                        key={n.id_notificacion}
+                        onPress={() => {
+                          if (sinLeer) void marcarComoLeida(n.id_notificacion);
+                          if (targetCourse && role !== "coord") {
+                            openCourseDirectly(targetCourse);
+                          } else if (targetTab) {
+                            goTab(targetTab);
+                          } else {
+                            setNotifOpen(false);
+                          }
+                        }}
+                        style={{
+                          borderRadius: 16,
+                          backgroundColor: sinLeer
+                            ? dark
+                              ? "rgba(255,255,255,0.06)"
+                              : "rgba(42,115,197,0.08)"
+                            : "transparent",
+                          marginBottom: 4,
+                        }}
+                      >
+                        <Row gap={12} style={{ padding: 12, alignItems: "flex-start" }}>
+                          <View
+                            style={{
+                              width: 36,
+                              height: 36,
+                              borderRadius: 12,
+                              backgroundColor: sinLeer ? c.primary : c.secondary,
+                              alignItems: "center",
+                              justifyContent: "center",
+                            }}
+                          >
+                            <I
+                              size={16}
+                              color={sinLeer ? c.primaryFg : c.secondaryFg}
+                            />
+                          </View>
+                          <View style={{ flex: 1 }}>
+                            <Row gap={6} style={{ alignItems: "center" }}>
+                              <Txt
+                                size={13.5}
+                                weight={sinLeer ? "700" : "600"}
+                                style={{ flex: 1 }}
+                              >
+                                {n.titulo}
+                              </Txt>
+                              {sinLeer && (
+                                <View
+                                  style={{
+                                    width: 8,
+                                    height: 8,
+                                    borderRadius: 4,
+                                    backgroundColor: "#EF4444",
+                                  }}
+                                />
+                              )}
+                            </Row>
+                            <Txt size={12} muted>
+                              {n.detalle}
+                            </Txt>
+                          </View>
+                        </Row>
+                      </Pressable>
+                    );
+                  })
+                )}
+              </ScrollView>
             </View>
           </>
         )}
 
-        <ScrollView
-          ref={scroll}
-          keyboardShouldPersistTaps="handled"
+        <KeyboardAvoidingView
           style={{ flex: 1 }}
-          contentContainerStyle={{
-            paddingHorizontal: 20,
-            paddingTop: 8,
-            paddingBottom: 120 + insets.bottom,
-          }}
+          behavior={Platform.OS === "ios" ? "padding" : undefined}
         >
-          <ScrollCtx.Provider
-            value={{ toTop: () => scroll.current?.scrollTo({ y: 0, animated: true }) }}
-          >
-            {openCourse ? (
-              <CourseDetail
-                role={role}
-                name={profiles[role].name}
-                userId={currentUser?.id}
-                course={openCourse}
-                tuts={tuts}
-                update={updateTut}
-                events={events.filter(
-                  (e) => e.kind !== "personal" || role === "student"
-                )}
-                onBack={() => setOpenCourse(null)}
-                go={(t) => {
-                  setFocusCourse(t === "material" || t === "forum" ? openCourse : null);
-                  setOpenCourse(null);
-                  setTab(t);
-                }}
+          <ScrollView
+            ref={scroll}
+            keyboardShouldPersistTaps="handled"
+            refreshControl={
+              <RefreshControl
+                refreshing={refreshing}
+                onRefresh={() => void onRefresh()}
+                tintColor={c.primary}
+                colors={[c.primary]}
               />
-            ) : (
-              <>
-                {tab === "home" && role === "coord" && (
-                  <CoordHome
-                    name={profiles[role].name}
-                    tuts={tuts}
-                    career={coordCareer}
-                    setCareer={setCoordCareer}
-                    go={setTab}
-                  />
-                )}
-                {tab === "home" && role !== "coord" && (
-                  <HomeView
-                    role={role}
-                    go={goTab}
-                    tuts={tuts}
-                    onSwitch={hasDualRole ? () => switchRole(otherRole) : undefined}
-                    items={items}
-                    threads={threads}
-                    name={profiles[role].name}
-                    courses={courses}
-                    events={events}
-                  />
-                )}
-                {tab === "material" && role !== "coord" && (
-                  <MaterialView
-                    key={focusCourse ?? "all"}
-                    initialCourse={focusCourse ?? undefined}
-                    role={role}
-                    items={items}
-                    setItems={setItems}
-                    courses={courses}
-                    currentUserName={profiles[role].name}
-                    onSync={syncAll}
-                  />
-                )}
-                {tab === "forum" && role !== "coord" && (
-                  <ForumView
-                    key={focusCourse ?? "all"}
-                    initialCourse={focusCourse ?? undefined}
-                    role={role}
-                    threads={threads}
-                    setThreads={setThreads}
-                    courses={courses}
-                    currentUserId={currentUser?.id ?? 1}
-                    currentUserName={profiles[role].name}
-                    onSync={syncAll}
-                  />
-                )}
-                {tab === "agenda" && role !== "coord" && (
-                  <CalendarView
-                    role={role}
-                    name={profiles[role].name}
-                    events={events}
-                    setEvents={setEvents}
-                    courses={courses}
-                    currentUserId={currentUser?.id}
-                    onSync={syncAll}
-                  />
-                )}
-                {tab === "profile" && (
-                  <ProfileView
-                    key={role}
-                    role={role}
-                    profile={profiles[role]}
-                    userId={currentUser?.id}
-                    onSave={(p) =>
-                      setProfiles(
-                        hasDualRole
-                          ? {
-                              ...profiles,
-                              [role]: p,
-                              [otherRole]: {
-                                ...profiles[otherRole],
-                                bio: p.bio,
-                                photo: p.photo,
-                              },
-                            }
-                          : { ...profiles, [role]: p }
-                      )
-                    }
-                    onSwitch={hasDualRole ? switchRole : undefined}
-                    onLogout={logout}
-                    onHome={() => goTab("home")}
-                    onSync={syncAll}
-                  />
-                )}
-                {tab === "tutorias" && role === "student" && (
-                  <StudentTutorias
-                    tuts={tuts}
-                    update={updateTut}
-                    chats={chats}
-                    setChats={setChats}
-                    currentUserId={currentUser?.id ?? 1}
-                    currentUserName={profiles[role].name}
-                    onSync={syncAll}
-                  />
-                )}
-                {tab === "tutorias" && (role === "tutor" || role === "prep") && (
-                  <StaffTutorias
-                    name={profiles[role].name}
-                    tuts={tuts}
-                    update={updateTut}
-                    canMark={role === "prep"}
-                    onSync={syncAll}
-                    extra={
-                      role === "prep"
-                        ? (t) => (
-                            <>
-                              <LastMinute
-                                t={t}
-                                tuts={tuts}
-                                events={events}
-                                setEvents={setEvents}
-                                role="prep"
-                                name={profiles[role].name}
-                                currentUserId={currentUser?.id ?? 1}
-                                onSync={syncAll}
-                              />
-                              <TutorChat
-                                t={t}
-                                msgs={chats}
-                                setMsgs={setChats}
-                                as="prep"
-                                name={profiles[role].name}
-                                userId={currentUser?.id ?? 1}
-                                onSync={syncAll}
-                              />
-                            </>
-                          )
-                        : undefined
-                    }
-                  />
-                )}
-                {tab === "enrolled" && role === "coord" && (
-                  <CoordEnrolled
-                    tuts={tuts}
-                    career={coordCareer}
-                    setCareer={setCoordCareer}
-                  />
-                )}
-                {tab === "courses" && role === "coord" && (
-                  <CoordTutorias
-                    tuts={tuts}
-                    setTuts={setTuts}
-                    update={updateTut}
-                    career={coordCareer}
-                    setCareer={setCoordCareer}
-                    onSync={syncAll}
-                  />
-                )}
-              </>
-            )}
-          </ScrollCtx.Provider>
-        </ScrollView>
+            }
+            style={{ flex: 1 }}
+            contentContainerStyle={{
+              paddingHorizontal: 20,
+              paddingTop: 8,
+              paddingBottom: 120 + insets.bottom,
+            }}
+          >
+            <ScrollCtx.Provider
+              value={{ toTop: () => scroll.current?.scrollTo({ y: 0, animated: true }) }}
+            >
+              {openCourse ? (
+                <CourseDetail
+                  role={role}
+                  name={profiles[role].name}
+                  userId={currentUser?.id}
+                  course={openCourse}
+                  tuts={tuts}
+                  update={updateTut}
+                  events={events.filter(
+                    (e) => e.kind !== "personal" || role === "student"
+                  )}
+                  onBack={() => setOpenCourse(null)}
+                  go={(t) => {
+                    setFocusCourse(t === "material" || t === "forum" ? openCourse : null);
+                    setOpenCourse(null);
+                    setTab(t);
+                  }}
+                />
+              ) : (
+                <>
+                  {tab === "home" && role === "coord" && (
+                    <CoordHome
+                      name={profiles[role].name}
+                      tuts={tuts}
+                      career={coordCareer}
+                      setCareer={setCoordCareer}
+                      go={setTab}
+                    />
+                  )}
+                  {tab === "home" && role !== "coord" && (
+                    <HomeView
+                      role={role}
+                      go={goTab}
+                      tuts={tuts}
+                      onSwitch={hasDualRole ? () => switchRole(otherRole) : undefined}
+                      items={items}
+                      threads={threads}
+                      name={profiles[role].name}
+                      courses={courses}
+                      events={events}
+                    />
+                  )}
+                  {tab === "material" && role !== "coord" && (
+                    <MaterialView
+                      key={focusCourse ?? "all"}
+                      initialCourse={focusCourse ?? undefined}
+                      role={role}
+                      items={items}
+                      setItems={setItems}
+                      courses={courses}
+                      currentUserName={profiles[role].name}
+                      onSync={syncAll}
+                    />
+                  )}
+                  {tab === "forum" && role !== "coord" && (
+                    <ForumView
+                      key={focusCourse ?? "all"}
+                      initialCourse={focusCourse ?? undefined}
+                      role={role}
+                      threads={threads}
+                      setThreads={setThreads}
+                      courses={courses}
+                      currentUserId={currentUser?.id ?? 1}
+                      currentUserName={profiles[role].name}
+                      onSync={syncAll}
+                    />
+                  )}
+                  {tab === "agenda" && role !== "coord" && (
+                    <CalendarView
+                      role={role}
+                      name={profiles[role].name}
+                      events={events}
+                      setEvents={setEvents}
+                      courses={courses}
+                      currentUserId={currentUser?.id}
+                      onSync={syncAll}
+                    />
+                  )}
+                  {tab === "profile" && (
+                    <ProfileView
+                      key={role}
+                      role={role}
+                      profile={profiles[role]}
+                      userId={currentUser?.id}
+                      onSave={(p) => {
+                        setCurrentUser((prev) =>
+                          prev ? { ...prev, name: p.name } : prev
+                        );
+                        setProfiles((prev) =>
+                          hasDualRole
+                            ? {
+                                ...prev,
+                                [role]: p,
+                                [otherRole]: {
+                                  ...prev[otherRole],
+                                  name: p.name,
+                                  bio: p.bio,
+                                  photo: p.photo,
+                                },
+                              }
+                            : { ...prev, [role]: p }
+                        );
+                      }}
+                      onSwitch={hasDualRole ? switchRole : undefined}
+                      onLogout={logout}
+                      onHome={() => goTab("home")}
+                      onSync={syncAll}
+                    />
+                  )}
+                  {tab === "tutorias" && role === "student" && (
+                    <StudentTutorias
+                      tuts={tuts}
+                      update={updateTut}
+                      chats={chats}
+                      setChats={setChats}
+                      currentUserId={currentUser?.id ?? 1}
+                      currentUserName={profiles[role].name}
+                      onSync={syncAll}
+                    />
+                  )}
+                  {tab === "tutorias" && (role === "tutor" || role === "prep") && (
+                    <StaffTutorias
+                      name={profiles[role].name}
+                      tuts={tuts}
+                      update={updateTut}
+                      canMark={role === "prep" || role === "tutor"}
+                      onSync={syncAll}
+                      extra={(t) => (
+                        <>
+                          <LastMinute
+                            t={t}
+                            tuts={tuts}
+                            events={events}
+                            setEvents={setEvents}
+                            role={role}
+                            name={profiles[role].name}
+                            currentUserId={currentUser?.id ?? 1}
+                            onSync={syncAll}
+                          />
+                          {role === "prep" && (
+                            <TutorChat
+                              t={t}
+                              msgs={chats}
+                              setMsgs={setChats}
+                              as="prep"
+                              name={profiles[role].name}
+                              userId={currentUser?.id ?? 1}
+                              onSync={syncAll}
+                            />
+                          )}
+                        </>
+                      )}
+                    />
+                  )}
+                  {tab === "enrolled" && role === "coord" && (
+                    <CoordEnrolled
+                      tuts={tuts}
+                      career={coordCareer}
+                      setCareer={setCoordCareer}
+                    />
+                  )}
+                  {tab === "courses" && role === "coord" && (
+                    <CoordTutorias
+                      tuts={tuts}
+                      setTuts={setTuts}
+                      update={updateTut}
+                      career={coordCareer}
+                      setCareer={setCoordCareer}
+                      onSync={syncAll}
+                    />
+                  )}
+                </>
+              )}
+            </ScrollCtx.Provider>
+          </ScrollView>
+        </KeyboardAvoidingView>
 
         <View
           style={{

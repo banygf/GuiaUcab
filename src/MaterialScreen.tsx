@@ -159,13 +159,22 @@ export function MaterialView({
       <View style={{ gap: 10 }}>
         {list.length === 0 && <Txt size={14} muted align="center" style={{ paddingVertical: 32 }}>No hay material con estos filtros.</Txt>}
         {list.map((m) => {
-          const S = typeStyle[m.type];
+          const fallbackStyle = typeStyle["Teoría"];
+          const normalizedType = (m.type ?? "").trim().toLowerCase();
+          const matchedKey = (Object.keys(typeStyle) as MType[]).find(
+            (k) => k.toLowerCase() === normalizedType
+          );
+          const S = (matchedKey ? typeStyle[matchedKey] : undefined) ?? fallbackStyle;
+          const IconComp = S.icon;
+
           return (
             <Card key={m.id} pad={14} radius={16}>
               <Row gap={12} style={{ alignItems: "flex-start" }}>
                 <View style={{ width: 56, height: 56, borderRadius: 12, overflow: "hidden", backgroundColor: c.secondary }}>
                   <Image source={{ uri: courseImg(m.course) }} style={{ width: "100%", height: "100%" }} />
-                  <View style={{ position: "absolute", right: 0, bottom: 0, width: 24, height: 24, borderTopLeftRadius: 8, backgroundColor: S.bg, alignItems: "center", justifyContent: "center" }}><S.icon size={14} color={S.fg} /></View>
+                  <View style={{ position: "absolute", right: 0, bottom: 0, width: 24, height: 24, borderTopLeftRadius: 8, backgroundColor: S.bg, alignItems: "center", justifyContent: "center" }}>
+                    <IconComp size={14} color={S.fg} />
+                  </View>
                 </View>
                 <View style={{ flex: 1 }}>
                   <Txt size={14.5} weight="600">{m.title}</Txt>

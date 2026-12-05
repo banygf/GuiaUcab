@@ -1,5 +1,55 @@
 import { supabase } from "./supabase";
-import type { Audience, Thread } from "./data";
+import { ROLES, type Audience, type Role, type Thread } from "./data";
+
+const ROLE_PREFIX_REGEX = /^\[ROL:(student|tutor|prep|coord)\]\s*/i;
+
+function normalizeRoleLabel(rawRole: string | null | undefined): string {
+  const clean = String(rawRole ?? "").trim();
+  if (!clean) return "Estudiante";
+  const lower = clean.toLowerCase();
+  if (lower === "prep" || lower === "preparador") return ROLES.prep.label;
+  if (lower === "tutor" || lower === "profesor") return ROLES.tutor.label;
+  if (lower === "coord" || lower === "coordinación" || lower === "coordinacion") {
+    return ROLES.coord.label;
+  }
+  if (lower === "student" || lower === "estudiante") return ROLES.student.label;
+  return clean;
+}
+
+function roleLabelToKey(roleLabel: string): Role {
+  const lower = roleLabel.trim().toLowerCase();
+  if (lower === "preparador" || lower === "prep") return "prep";
+  if (lower === "profesor" || lower === "tutor") return "tutor";
+  if (lower === "coordinación" || lower === "coordinacion" || lower === "coord") {
+    return "coord";
+  }
+  return "student";
+}
+
+function encodeAnswerWithRole(text: string, roleLabel: string): string {
+  const clean = text.replace(ROLE_PREFIX_REGEX, "").trim();
+  const key = roleLabelToKey(roleLabel);
+  return `[ROL:${key}] ${clean}`;
+}
+
+function decodeAnswerAndRole(
+  rawText: string,
+  dbRoleLabel?: string | null
+): { text: string; roleLabel: string } {
+  const match = rawText.match(ROLE_PREFIX_REGEX);
+  if (match) {
+    const key = match[1].toLowerCase() as Role;
+    const label = ROLES[key]?.label ?? normalizeRoleLabel(dbRoleLabel);
+    return {
+      text: rawText.replace(ROLE_PREFIX_REGEX, "").trim(),
+      roleLabel: label,
+    };
+  }
+  return {
+    text: rawText,
+    roleLabel: normalizeRoleLabel(dbRoleLabel),
+  };
+}
 
 export async function fetchForumThreadsFromDb(): Promise<Thread[]> {
   const [
@@ -32,10 +82,12 @@ export async function fetchForumThreadsFromDb(): Promise<Thread[]> {
       .filter((r: any) => Number(r.id_duda) === id)
       .map((r: any) => {
         const respAutor = usrMap.get(Number(r.id_autor));
+        const rawText = String(r.respuesta ?? r.contenido ?? "");
+        const decoded = decodeAnswerAndRole(rawText, r.rol_autor);
         return {
           by: r.autor_nombre ?? respAutor?.nombre ?? "Usuario",
-          role: r.rol_autor ?? "Estudiante",
-          text: r.respuesta ?? r.contenido ?? "",
+          role: decoded.roleLabel,
+          text: decoded.text,
           img: r.imagen_url ?? undefined,
           audio: r.audio_url ?? undefined,
         };
@@ -103,7 +155,6 @@ export async function createForumThreadInDb(input: {
   const res = await supabase.from("foro_dudas").insert(fullPayload);
   if (!res.error) return res;
 
-  // Fallback si la tabla foro_dudas no tiene columnas extra como autor_nombre / materia_nombre / imagen_url
   return supabase.from("foro_dudas").insert({
     id_materia: materiaId,
     id_autor: input.authorId,
@@ -122,12 +173,15 @@ export async function createForumReplyInDb(input: {
   img?: string;
   audio?: string;
 }) {
+  const normalizedLabel = normalizeRoleLabel(input.roleLabel);
+  const encodedText = encodeAnswerWithRole(input.text, normalizedLabel);
+
   const res = await supabase.from("foro_respuestas").insert({
     id_duda: input.threadId,
     id_autor: input.authorId,
     autor_nombre: input.authorName,
-    rol_autor: input.roleLabel,
-    respuesta: input.text,
+    rol_autor: normalizedLabel,
+    respuesta: encodedText,
     imagen_url: input.img ?? null,
     audio_url: input.audio ?? null,
   });
@@ -136,7 +190,7 @@ export async function createForumReplyInDb(input: {
     return supabase.from("foro_respuestas").insert({
       id_duda: input.threadId,
       id_autor: input.authorId,
-      respuesta: input.text,
+      respuesta: encodedText,
     });
   }
 

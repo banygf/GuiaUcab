@@ -6,10 +6,10 @@ export const CAREERS = [
   "Ing. Informática",
   "Ing. Civil",
   "Ing. Industrial",
+  "Comunicación Social",
   "Administración",
   "Contaduría",
   "Derecho",
-  "Comunicación",
   COMMON,
 ];
 
@@ -28,7 +28,14 @@ export const COMMON_SUBJECTS = [
 export const isCommonCourse = (name: string, career?: string) => {
   if (career === COMMON || career === "Materia común") return true;
   const n = name.trim().toLowerCase();
-  if (n.includes("cálculo") || n.includes("calculo") || n.includes("álgebra") || n.includes("algebra") || n.includes("matemática") || n.includes("matematica")) {
+  if (
+    n.includes("cálculo") ||
+    n.includes("calculo") ||
+    n.includes("álgebra") ||
+    n.includes("algebra") ||
+    n.includes("matemática") ||
+    n.includes("matematica")
+  ) {
     return false;
   }
   return COMMON_SUBJECTS.some((s) => s.toLowerCase() === n);
@@ -37,27 +44,37 @@ export const isCommonCourse = (name: string, career?: string) => {
 export const CATALOG: Record<string, { name: string; code: string }[]> = {
   "Ing. Informática": [
     { name: "Cálculo I", code: "MAT-101" },
+    { name: "Cálculo II", code: "MAT-102" },
     { name: "Algoritmos y Programación", code: "INF-120" },
+    { name: "Programación I", code: "INF-101" },
+    { name: "Física I", code: "FIS-101" },
     { name: "Física General", code: "FIS-110" },
     { name: "Álgebra Lineal", code: "MAT-201" },
   ],
   "Ing. Civil": [
     { name: "Cálculo I", code: "MAT-101" },
     { name: "Física General", code: "FIS-110" },
-    { name: "Estática", code: "CIV-210" },
+    { name: "Estática", code: "CIV-201" },
   ],
   "Ing. Industrial": [
     { name: "Cálculo I", code: "MAT-101" },
     { name: "Álgebra Lineal", code: "MAT-201" },
+    { name: "Investigación de Operaciones I", code: "IND-301" },
     { name: "Química General", code: "QUI-100" },
   ],
+  "Comunicación Social": [
+    { name: "Teoría de la Comunicación", code: "COM-301" },
+    { name: "Redacción", code: "COM-110" },
+    { name: "Fotografía", code: "COM-120" },
+  ],
   "Administración": [
+    { name: "Principios de Gerencia", code: "ADM-101" },
     { name: "Matemática Financiera", code: "ADM-110" },
-    { name: "Contabilidad I", code: "CON-101" },
+    { name: "Contabilidad General I", code: "CON-101" },
     { name: "Economía", code: "ECO-100" },
   ],
   "Contaduría": [
-    { name: "Contabilidad I", code: "CON-101" },
+    { name: "Contabilidad General I", code: "CON-101" },
     { name: "Costos", code: "CON-210" },
     { name: "Matemática Financiera", code: "ADM-110" },
   ],
@@ -67,16 +84,11 @@ export const CATALOG: Record<string, { name: string; code: string }[]> = {
     { name: "Derecho Constitucional", code: "DER-220" },
   ],
   [COMMON]: [
-    { name: "Competencia Textual", code: "CTX-100" },
+    { name: "Competencia Textual", code: "COM-101" },
     { name: "Innovación y Emprendimiento", code: "INE-100" },
-    { name: "Identidad y Liderazgo I", code: "IDL-101" },
-    { name: "Identidad y Liderazgo II", code: "IDL-102" },
-    { name: "Ecología, Ambiente y Sustentabilidad", code: "EAS-100" },
-  ],
-  "Comunicación": [
-    { name: "Teoría de la Comunicación", code: "COM-101" },
-    { name: "Redacción", code: "COM-110" },
-    { name: "Fotografía", code: "COM-120" },
+    { name: "Identidad y Liderazgo I", code: "COM-102" },
+    { name: "Identidad y Liderazgo II", code: "COM-201" },
+    { name: "Ecología, Ambiente y Sustentabilidad", code: "COM-202" },
   ],
 };
 
@@ -101,9 +113,34 @@ export const HOURS = [
   "3:00 – 4:30 p. m.",
   "5:00 – 6:30 p. m.",
 ];
-export const PROFS: string[] = [];
-export const PREPS: string[] = [];
-export const SUGGESTED = ["Proyector", "Pizarra y marcadores", "Guías impresas", "Laptops", "Calculadoras"];
+
+export const PROFS: string[] = [
+  "Christian Metri",
+  "Prof. Carlos Mendoza",
+  "Prof. Elena Rojas",
+  "Prof. Ricardo Navarro",
+  "Prof. Patricia Lugo",
+  "Prof. Laura Villalobos",
+  "Prof. Héctor Zambrano",
+  "Prof. Carmen Escalona",
+  "Prof. Andrés Castellanos",
+];
+
+export const PREPS: string[] = [
+  "Albany Gimón",
+  "Andrés Herrera",
+  "Sofía Delgado",
+  "Mateo Villarroel",
+  "Lucía Barreto",
+];
+
+export const SUGGESTED = [
+  "Proyector",
+  "Pizarra y marcadores",
+  "Guías impresas",
+  "Laptops",
+  "Calculadoras",
+];
 
 export type Stu = { name: string; id: string };
 export type Enrolled = Stu & { date: string };
@@ -146,7 +183,9 @@ export const TUTS0: Tut[] = [];
 export const sched = (t: Tut) => (t.day ? `${t.day} · ${t.hour}` : "");
 export const attendance = (t: Tut) => {
   const total = t.meets.length * t.enrolled.length;
-  return total ? Math.round((t.meets.reduce((a, m) => a + m.present.length, 0) / total) * 100) : 0;
+  return total
+    ? Math.round((t.meets.reduce((a, m) => a + m.present.length, 0) / total) * 100)
+    : 0;
 };
 export const staffTuts = (tuts: Tut[], name: string) =>
   tuts.filter((t) => t.sem === SEM && (t.tutor === name || t.prep === name));
@@ -196,7 +235,9 @@ export const TODAY = (() => {
   return new Date(n.getFullYear(), n.getMonth(), n.getDate());
 })();
 export const iso = (d: Date) =>
-  `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(
+    d.getDate()
+  ).padStart(2, "0")}`;
 export const parse = (s: string) => {
   const parts = s.split("-").map(Number);
   if (parts.length !== 3 || parts.some(Number.isNaN)) return new Date(TODAY);
@@ -222,13 +263,17 @@ export const fmtDate = (s: string) => {
   const d = parse(s);
   return `${DOW[d.getDay()]} ${d.getDate()} ${MONTHS[d.getMonth()].slice(0, 3)}`;
 };
-export const daysFrom = (s: string) => Math.round((parse(s).getTime() - TODAY.getTime()) / 86400000);
+export const daysFrom = (s: string) =>
+  Math.round((parse(s).getTime() - TODAY.getTime()) / 86400000);
 export const when = (s: string) => {
   const n = daysFrom(s);
   return n === 0 ? "Hoy" : n === 1 ? "Mañana" : n < 0 ? "Pasó" : `En ${n} días`;
 };
 
-export const KIND: Record<CalKind, { label: string; bg: string; fg: string; dot: string }> = {
+export const KIND: Record<
+  CalKind,
+  { label: string; bg: string; fg: string; dot: string }
+> = {
   evaluacion: { label: "Evaluación", bg: "#fbeec7", fg: "#6b4a00", dot: "#f2c14e" },
   tutoria: { label: "Tutoría", bg: "#e1f1e6", fg: "#1c5a33", dot: "#23703e" },
   personal: { label: "Personal", bg: "#e8efeb", fg: "#3d4d44", dot: "#8a948f" },
@@ -260,7 +305,8 @@ export const visible = (e: CalEvent, role: R, courses: string[], userName?: stri
     : courses.includes(e.course);
 
 export const canEdit = (e: CalEvent, role: R, userName?: string) => {
-  if (role === "student") return e.by === "student" && (!userName || e.byName === userName);
+  if (role === "student")
+    return e.by === "student" && (!userName || e.byName === userName);
   if (role === "tutor") return e.kind === "evaluacion";
   if (role === "prep") return e.kind === "tutoria";
   return false;
@@ -270,26 +316,41 @@ export const shown = (list: CalEvent[]) =>
   list.filter(
     (e) =>
       e.confirmed ||
-      !list.some((o) => o.confirmed && o.kind === "evaluacion" && o.course === e.course && o.date === e.date)
+      !list.some(
+        (o) =>
+          o.confirmed &&
+          o.kind === "evaluacion" &&
+          o.course === e.course &&
+          o.date === e.date
+      )
   );
 
 export function nextTutoria(events: CalEvent[], courses: string[]) {
   return events
-    .filter((e) => e.kind === "tutoria" && courses.includes(e.course) && daysFrom(e.date) >= 0)
+    .filter(
+      (e) => e.kind === "tutoria" && courses.includes(e.course) && daysFrom(e.date) >= 0
+    )
     .sort((a, b) => a.date.localeCompare(b.date))[0];
 }
 export function upcomingEvals(events: CalEvent[], courses: string[]) {
   return shown(
-    events.filter((e) => e.kind === "evaluacion" && courses.includes(e.course) && daysFrom(e.date) >= 0)
+    events.filter(
+      (e) =>
+        e.kind === "evaluacion" && courses.includes(e.course) && daysFrom(e.date) >= 0
+    )
   ).sort((a, b) => a.date.localeCompare(b.date));
 }
 
-export const to24 = (h: number, mer?: string) => (mer === "p" ? (h % 12) + 12 : mer === "a" ? h % 12 : h);
-export const hhmm = (h: number, m: number) => `${String(h).padStart(2, "0")}${String(m).padStart(2, "0")}00`;
+export const to24 = (h: number, mer?: string) =>
+  mer === "p" ? (h % 12) + 12 : mer === "a" ? h % 12 : h;
+export const hhmm = (h: number, m: number) =>
+  `${String(h).padStart(2, "0")}${String(m).padStart(2, "0")}00`;
 
 export function parseTimes(time?: string): [string, string] | null {
   if (!time) return null;
-  const toks = [...time.matchAll(/(\d{1,2})(?::(\d{2}))?\s*(?:([ap])\.?\s*m\.?)?/gi)].filter((m) => m[2] || m[3]);
+  const toks = [
+    ...time.matchAll(/(\d{1,2})(?::(\d{2}))?\s*(?:([ap])\.?\s*m\.?)?/gi),
+  ].filter((m) => m[2] || m[3]);
   if (!toks.length) return null;
   const t1 = toks[0],
     t2 = toks[1];
@@ -319,7 +380,9 @@ export function googleUrl(e: CalEvent) {
     action: "TEMPLATE",
     text: e.kind === "personal" ? e.title : `${e.title} · ${e.course}`,
     dates,
-    details: `${KIND[e.kind].label}${e.kind === "personal" ? "" : ` de ${e.course}`} · GuiaUCAB`,
+    details: `${KIND[e.kind].label}${
+      e.kind === "personal" ? "" : ` de ${e.course}`
+    } · GuiaUCAB`,
     location: e.place ?? "",
   };
   return `https://calendar.google.com/calendar/render?${Object.entries(q)
@@ -330,13 +393,44 @@ export function googleUrl(e: CalEvent) {
 /* ───────────── Roles, material, foro y notificaciones ───────────── */
 
 export type Role = "student" | "tutor" | "prep" | "coord";
-export type Tab = "home" | "material" | "forum" | "agenda" | "enrolled" | "courses" | "tutorias" | "profile";
+export type Tab =
+  | "home"
+  | "material"
+  | "forum"
+  | "agenda"
+  | "enrolled"
+  | "courses"
+  | "tutorias"
+  | "profile";
 
-export const ROLES: Record<Role, { label: string; name: string; sub: string; blurb: string }> = {
-  student: { label: "Estudiante", name: "", sub: "Estudiante UCAB", blurb: "Material, foros y asesorías de tus tutorías inscritas." },
-  tutor: { label: "Profesor", name: "", sub: "Profesor Tutor", blurb: "Publica contenido y guía a tus preparadores y alumnos." },
-  prep: { label: "Preparador", name: "", sub: "Preparador académico", blurb: "Sube diapositivas extra y resuelve dudas de tu grupo." },
-  coord: { label: "Coordinación", name: "", sub: "Gestión de tutorías", blurb: "Controla inscritos y ocupación de cada tutoría." },
+export const ROLES: Record<
+  Role,
+  { label: string; name: string; sub: string; blurb: string }
+> = {
+  student: {
+    label: "Estudiante",
+    name: "",
+    sub: "Estudiante UCAB",
+    blurb: "Material, foros y asesorías de tus tutorías inscritas.",
+  },
+  tutor: {
+    label: "Profesor",
+    name: "",
+    sub: "Profesor Tutor",
+    blurb: "Publica contenido y guía a tus preparadores y alumnos.",
+  },
+  prep: {
+    label: "Preparador",
+    name: "",
+    sub: "Preparador académico",
+    blurb: "Sube diapositivas extra y resuelve dudas de tu grupo.",
+  },
+  coord: {
+    label: "Coordinación",
+    name: "",
+    sub: "Gestión de tutorías",
+    blurb: "Controla inscritos y ocupación de cada tutoría.",
+  },
 };
 
 export type MType = "Teoría" | "Ejercicios" | "Ejercicios resueltos" | "Video";
@@ -351,7 +445,12 @@ export type Material = {
   url?: string;
   description?: string;
 };
-export const MTYPES: MType[] = ["Teoría", "Ejercicios", "Ejercicios resueltos", "Video"];
+export const MTYPES: MType[] = [
+  "Teoría",
+  "Ejercicios",
+  "Ejercicios resueltos",
+  "Video",
+];
 
 export const MATERIAL0: Material[] = [];
 
@@ -363,7 +462,11 @@ export const AUDIENCE: Record<Audience, string> = {
   tutor: "Solo profesor tutor",
 };
 
-export const canSee = (t: { audience?: Audience; author: string }, role: Role, userName?: string) => {
+export const canSee = (
+  t: { audience?: Audience; author: string },
+  role: Role,
+  userName?: string
+) => {
   const a = t.audience ?? "all";
   return (
     a === "all" ||
@@ -396,7 +499,13 @@ export const NOTIFS: Record<Role, { icon: NotifIcon; t: string; d: string }[]> =
   coord: [],
 };
 
-export type Profile = { name: string; email: string; phone: string; bio: string; photo?: string };
+export type Profile = {
+  name: string;
+  email: string;
+  phone: string;
+  bio: string;
+  photo?: string;
+};
 export type ChatMsg = {
   id: number;
   tutId: number;
@@ -413,7 +522,20 @@ export const COURSE_IMG: Record<string, string> = {
   "Cálculo I": u("photo-1635372722656-389f87a941b7"),
   "Cálculo II": u("photo-1635372722656-389f87a941b7"),
   "Algoritmos y Programación": u("photo-1515879218367-8466d910aaa4"),
+  "Programación I": u("photo-1515879218367-8466d910aaa4"),
+  "Física I": u("photo-1633493702341-4d04841df53b"),
   "Física General": u("photo-1633493702341-4d04841df53b"),
   "Álgebra Lineal": u("photo-1524351543168-8e38787614e9"),
+  "Estática": u("photo-1503387762-592deb58ef4e"),
+  "Investigación de Operaciones I": u("photo-1551288049-bebda4e38f71"),
+  "Teoría de la Comunicación": u("photo-1495020689067-958852a7765e"),
+  "Principios de Gerencia": u("photo-1454165804606-c3d57bc86b40"),
+  "Contabilidad General I": u("photo-1554224155-6726b3ff858f"),
+  "Introducción al Derecho": u("photo-1589829545856-d10d557cf95f"),
+  "Competencia Textual": u("photo-1455390582262-044cdead277a"),
+  "Identidad y Liderazgo I": u("photo-1522202176988-66273c2fd55f"),
+  "Identidad y Liderazgo II": u("photo-1517245386807-bb43f82c33c4"),
+  "Ecología, Ambiente y Sustentabilidad": u("photo-1441974231531-c6227db76b6e"),
 };
-export const courseImg = (name: string) => COURSE_IMG[name] ?? COURSE_IMG["Física General"];
+export const courseImg = (name: string) =>
+  COURSE_IMG[name] ?? COURSE_IMG["Física General"];

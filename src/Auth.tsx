@@ -91,6 +91,7 @@ export function Login({
   const [pass, setPass] = useState("");
   const [show, setShow] = useState(false);
   const [loading, setLoading] = useState(false);
+  const [recovering, setRecovering] = useState(false);
 
   const field = {
     flexDirection: "row" as const,
@@ -105,9 +106,15 @@ export function Login({
   };
 
   const handleSubmit = async () => {
+    if (loading) return;
+
     const cleanEmail = email.trim().toLowerCase();
     if (!cleanEmail) {
       toast("Ingresa tu correo institucional");
+      return;
+    }
+    if (!pass.trim()) {
+      toast("Ingresa tu contraseña");
       return;
     }
 
@@ -124,17 +131,41 @@ export function Login({
         return;
       }
 
-      const { data: usuario, error: userError } = await supabase
-        .from("usuarios")
-        .select("id_usuario, nombre, correo")
-        .ilike("correo", cleanEmail)
-        .single();
+      // 1. Validar correo y contraseña encriptada contra Supabase Auth
+      const { data: authData, error: authError } = await supabase.auth.signInWithPassword({
+        email: cleanEmail,
+        password: pass,
+      });
 
-      if (userError || !usuario) {
-        toast("Correo no registrado");
+      if (authError || !authData.user) {
+        toast("Correo o contraseña incorrectos");
         return;
       }
 
+      // 2. Buscar perfil en public.usuarios (por auth_user_id y respaldo por correo)
+      let { data: usuario, error: userError } = await supabase
+        .from("usuarios")
+        .select("id_usuario, nombre, correo, bio, foto_url")
+        .eq("auth_user_id", authData.user.id)
+        .maybeSingle();
+
+      if (!usuario && !userError) {
+        const fallback = await supabase
+          .from("usuarios")
+          .select("id_usuario, nombre, correo, bio, foto_url")
+          .ilike("correo", cleanEmail)
+          .maybeSingle();
+        usuario = fallback.data;
+        userError = fallback.error;
+      }
+
+      if (userError || !usuario) {
+        await supabase.auth.signOut();
+        toast("Tu cuenta no tiene perfil académico asignado");
+        return;
+      }
+
+      // 3. Consultar roles asignados
       const { data: userRolesRows, error: rolesError } = await supabase
         .from("usuario_roles")
         .select("roles(nombre_rol)")
@@ -154,6 +185,39 @@ export function Login({
       toast("Error al conectar con el servidor");
     } finally {
       setLoading(false);
+    }
+  };
+
+  const handleForgotPassword = async () => {
+    if (recovering) return;
+
+    const cleanEmail = email.trim().toLowerCase();
+    if (!cleanEmail) {
+      toast("Escribe tu correo institucional primero");
+      return;
+    }
+
+    if (MOCK_LOGIN) {
+      toast("Modo sin conexión activo: desactiva MOCK_LOGIN para recuperar clave");
+      return;
+    }
+
+    try {
+      setRecovering(true);
+      const { error } = await supabase.auth.resetPasswordForEmail(cleanEmail, {
+        redirectTo: "guiaucab://auth/reset-password",
+      });
+
+      if (error) {
+        toast("No se pudo enviar el correo de recuperación");
+        return;
+      }
+
+      toast("Enlace de recuperación enviado a tu correo institucional");
+    } catch {
+      toast("Error al conectar con el servidor");
+    } finally {
+      setRecovering(false);
     }
   };
 
@@ -193,14 +257,18 @@ export function Login({
                 placeholderTextColor={c.mutedFg}
                 secureTextEntry={!show}
                 autoCapitalize="none"
+                returnKeyType="done"
+                onSubmitEditing={() => void handleSubmit()}
                 style={{ flex: 1, color: c.fg, fontSize: 14 }}
               />
               <Pressable onPress={() => setShow(!show)} accessibilityLabel="Mostrar contraseña">
                 {show ? <EyeOff size={18} color={c.mutedFg} /> : <Eye size={18} color={c.mutedFg} />}
               </Pressable>
             </View>
-            <Pressable onPress={() => toast("Te enviaremos un enlace a tu correo institucional")} style={{ alignSelf: "flex-end" }}>
-              <Txt size={12.5} muted style={{ textDecorationLine: "underline" }}>¿Olvidé mi contraseña?</Txt>
+            <Pressable onPress={() => void handleForgotPassword()} style={{ alignSelf: "flex-end" }}>
+              <Txt size={12.5} muted style={{ textDecorationLine: "underline" }}>
+                {recovering ? "Enviando enlace..." : "¿Olvidé mi contraseña?"}
+              </Txt>
             </Pressable>
           </View>
         </View>

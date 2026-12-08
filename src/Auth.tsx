@@ -1,44 +1,81 @@
 import React, { useState } from "react";
 import { supabase } from "./supabase";
 import { KeyboardAvoidingView, Platform, Pressable, ScrollView, Text, TextInput, View, useWindowDimensions } from "react-native";
-import { BookOpen, CalendarDays, Check, ChevronLeft, ChevronRight, Eye, EyeOff, Lock, MessageCircle, Moon, Sun, User } from "lucide-react-native";
+import * as Linking from "expo-linking";
+import * as WebBrowser from "expo-web-browser";
+import { BookOpen, CalendarDays, Check, ChevronLeft, ChevronRight, Eye, EyeOff, Lock, Mail, MessageCircle, Moon, Sun, User } from "lucide-react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useTheme } from "./theme";
 import { Btn, Row, RoundBtn, Txt, toast } from "./ui";
 import { Logo } from "./parts";
+import { resolveOrCreateUserFromAuth } from "./authDb";
+
+WebBrowser.maybeCompleteAuthSession();
 
 export type LoginPayload = {
   usuario: {
     id_usuario: number;
     nombre: string;
     correo: string;
+    carrera?: string | null;
+    semestre?: number | null;
     bio?: string | null;
     foto_url?: string | null;
   };
   roles: string[];
 };
 
-// Cambia a true si quieres probar sin conexión a Supabase
 const MOCK_LOGIN = false;
 
 const MOCK_USERS: Record<string, LoginPayload> = {
   "ddgomez.25@est.ucab.edu.ve": {
-    usuario: { id_usuario: 1, nombre: "Daniela Gómez", correo: "ddgomez.25@est.ucab.edu.ve", bio: "", foto_url: null },
+    usuario: { id_usuario: 1, nombre: "Daniela Gómez", correo: "ddgomez.25@est.ucab.edu.ve", carrera: "Ing. Informática", semestre: 2, bio: "", foto_url: null },
     roles: ["Estudiante"],
   },
   "adgimon.23@est.ucab.edu.ve": {
-    usuario: { id_usuario: 2, nombre: "Albany Gimón", correo: "adgimon.23@est.ucab.edu.ve", bio: "", foto_url: null },
+    usuario: { id_usuario: 2, nombre: "Albany Gimón", correo: "adgimon.23@est.ucab.edu.ve", carrera: "Ing. Informática", semestre: 4, bio: "", foto_url: null },
     roles: ["Estudiante", "Preparador"],
   },
   "cjmetri.23@ucab.edu.ve": {
-    usuario: { id_usuario: 3, nombre: "Christian Metri", correo: "cjmetri.23@ucab.edu.ve", bio: "", foto_url: null },
+    usuario: { id_usuario: 3, nombre: "Christian Metri", correo: "cjmetri.23@ucab.edu.ve", carrera: "Ing. Informática", semestre: 6, bio: "", foto_url: null },
     roles: ["Profesor"],
   },
   "scedeno.24@ucab.edu.ve": {
-    usuario: { id_usuario: 4, nombre: "Sebastián Cedeño", correo: "scedeno.24@ucab.edu.ve", bio: "", foto_url: null },
+    usuario: { id_usuario: 4, nombre: "Sebastián Cedeño", correo: "scedeno.24@ucab.edu.ve", carrera: "Ing. Informática", semestre: 6, bio: "", foto_url: null },
     roles: ["Coordinación"],
   },
 };
+
+function parseTokensFromCallbackUrl(url: string): {
+  accessToken?: string;
+  refreshToken?: string;
+  code?: string;
+} {
+  const hashIdx = url.indexOf("#");
+  const queryIdx = url.indexOf("?");
+  const params = new URLSearchParams();
+
+  if (queryIdx !== -1) {
+    const qPart = hashIdx !== -1 && hashIdx > queryIdx ? url.slice(queryIdx + 1, hashIdx) : url.slice(queryIdx + 1);
+    new URLSearchParams(qPart).forEach((v, k) => params.set(k, v));
+  }
+  if (hashIdx !== -1) {
+    new URLSearchParams(url.slice(hashIdx + 1)).forEach((v, k) => params.set(k, v));
+  }
+
+  return {
+    accessToken: params.get("access_token") ?? undefined,
+    refreshToken: params.get("refresh_token") ?? undefined,
+    code: params.get("code") ?? undefined,
+  };
+}
+
+function getWebRedirectUrl(): string {
+  if (typeof window !== "undefined" && window.location?.origin) {
+    return window.location.origin.replace(/\/+$/, "");
+  }
+  return "https://guiaucab.vercel.app";
+}
 
 export function ThemeToggle() {
   const { dark, toggle, c } = useTheme();
@@ -91,6 +128,7 @@ export function Login({
   const [pass, setPass] = useState("");
   const [show, setShow] = useState(false);
   const [loading, setLoading] = useState(false);
+  const [googleLoading, setGoogleLoading] = useState(false);
   const [recovering, setRecovering] = useState(false);
 
   const field = {
@@ -106,7 +144,7 @@ export function Login({
   };
 
   const handleSubmit = async () => {
-    if (loading) return;
+    if (loading || googleLoading) return;
 
     const cleanEmail = email.trim().toLowerCase();
     if (!cleanEmail) {
@@ -131,7 +169,6 @@ export function Login({
         return;
       }
 
-      // 1. Validar correo y contraseña encriptada contra Supabase Auth
       const { data: authData, error: authError } = await supabase.auth.signInWithPassword({
         email: cleanEmail,
         password: pass,
@@ -142,49 +179,99 @@ export function Login({
         return;
       }
 
-      // 2. Buscar perfil en public.usuarios (por auth_user_id y respaldo por correo)
-      let { data: usuario, error: userError } = await supabase
-        .from("usuarios")
-        .select("id_usuario, nombre, correo, bio, foto_url")
-        .eq("auth_user_id", authData.user.id)
-        .maybeSingle();
-
-      if (!usuario && !userError) {
-        const fallback = await supabase
-          .from("usuarios")
-          .select("id_usuario, nombre, correo, bio, foto_url")
-          .ilike("correo", cleanEmail)
-          .maybeSingle();
-        usuario = fallback.data;
-        userError = fallback.error;
-      }
-
-      if (userError || !usuario) {
+      const { payload, error } = await resolveOrCreateUserFromAuth(authData.user);
+      if (error || !payload) {
         await supabase.auth.signOut();
-        toast("Tu cuenta no tiene perfil académico asignado");
+        toast(error ?? "Tu cuenta no tiene perfil académico asignado");
         return;
       }
 
-      // 3. Consultar roles asignados
-      const { data: userRolesRows, error: rolesError } = await supabase
-        .from("usuario_roles")
-        .select("roles(nombre_rol)")
-        .eq("id_usuario", usuario.id_usuario);
-
-      if (rolesError) {
-        toast("Error al consultar los roles");
-        return;
-      }
-
-      const roles = (userRolesRows ?? [])
-        .map((row: any) => row.roles?.nombre_rol)
-        .filter((r: unknown): r is string => typeof r === "string" && r.length > 0);
-
-      onLoginSuccess({ usuario, roles });
+      onLoginSuccess(payload);
     } catch {
       toast("Error al conectar con el servidor");
     } finally {
       setLoading(false);
+    }
+  };
+
+  const handleGoogleSignIn = async () => {
+    if (loading || googleLoading) return;
+
+    if (MOCK_LOGIN) {
+      toast("Desactiva MOCK_LOGIN para iniciar sesión con Google");
+      return;
+    }
+
+    try {
+      setGoogleLoading(true);
+      const isWeb = Platform.OS === "web";
+      const redirectTo = isWeb
+        ? getWebRedirectUrl()
+        : Linking.createURL("auth/callback");
+
+      const { data, error } = await supabase.auth.signInWithOAuth({
+        provider: "google",
+        options: {
+          redirectTo,
+          skipBrowserRedirect: !isWeb,
+          queryParams: {
+            prompt: "select_account",
+          },
+        },
+      });
+
+      if (error) {
+        toast("No se pudo iniciar sesión con Google");
+        return;
+      }
+
+      if (!isWeb) {
+        if (!data?.url) {
+          toast("No se generó la URL de autenticación de Google");
+          return;
+        }
+
+        const result = await WebBrowser.openAuthSessionAsync(data.url, redirectTo);
+        if (result.type !== "success" || !result.url) {
+          return;
+        }
+
+        const { accessToken, refreshToken, code } = parseTokensFromCallbackUrl(result.url);
+        let authUser = null;
+
+        if (accessToken && refreshToken) {
+          const { data: sessionData, error: sessionErr } = await supabase.auth.setSession({
+            access_token: accessToken,
+            refresh_token: refreshToken,
+          });
+          if (!sessionErr) authUser = sessionData.user;
+        } else if (code) {
+          const { data: exchangeData, error: exchangeErr } =
+            await supabase.auth.exchangeCodeForSession(code);
+          if (!exchangeErr) authUser = exchangeData.user;
+        } else {
+          const { data: currentSession } = await supabase.auth.getSession();
+          authUser = currentSession.session?.user ?? null;
+        }
+
+        if (!authUser) {
+          toast("No se pudo completar la sesión con Gmail");
+          return;
+        }
+
+        const { payload, error: resolveErr } = await resolveOrCreateUserFromAuth(authUser);
+        if (resolveErr || !payload) {
+          await supabase.auth.signOut();
+          toast(resolveErr ?? "No se pudo vincular tu cuenta de Gmail");
+          return;
+        }
+
+        onLoginSuccess(payload);
+      }
+    } catch {
+      toast("Error al conectar con Google");
+    } finally {
+      setGoogleLoading(false);
     }
   };
 
@@ -233,7 +320,7 @@ export function Login({
 
         <View style={{ flex: 1, paddingTop: 24 }}>
           <Txt size={26} weight="700">Iniciar sesión</Txt>
-          <Txt size={13.5} muted style={{ marginTop: 6 }}>Ingresa con tu correo institucional</Txt>
+          <Txt size={13.5} muted style={{ marginTop: 6 }}>Ingresa con tu correo institucional o con Gmail</Txt>
 
           <View style={{ gap: 12, marginTop: 24 }}>
             <View style={field}>
@@ -273,7 +360,24 @@ export function Login({
           </View>
         </View>
 
-        <Btn label={loading ? "Ingresando..." : "Iniciar sesión"} height={48} size={15} style={{ marginTop: 16 }} onPress={() => void handleSubmit()} />
+        <View style={{ gap: 10, marginTop: 16 }}>
+          <Btn
+            label={loading ? "Ingresando..." : "Iniciar sesión"}
+            height={48}
+            size={15}
+            disabled={loading || googleLoading}
+            onPress={() => void handleSubmit()}
+          />
+          <Btn
+            label={googleLoading ? "Conectando con Gmail..." : "Continuar con Google"}
+            icon={Mail}
+            variant="outline"
+            height={48}
+            size={14.5}
+            disabled={loading || googleLoading}
+            onPress={() => void handleGoogleSignIn()}
+          />
+        </View>
       </ScrollView>
     </KeyboardAvoidingView>
   );

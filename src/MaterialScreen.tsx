@@ -1,12 +1,12 @@
 import React, { useState } from "react";
-import { Image, Modal, Pressable, ScrollView, View } from "react-native";
+import { Image, Linking, Modal, Platform, Pressable, ScrollView, View } from "react-native";
 import * as DocumentPicker from "expo-document-picker";
-import { BadgeCheck, ChevronDown, ChevronRight, ClipboardList, Download, Eye, FileText, Link2, Play, Upload, Video, X, type LucideIcon } from "lucide-react-native";
+import { BadgeCheck, ChevronDown, ChevronRight, ClipboardList, Download, ExternalLink, Eye, FileText, Link2, Play, Trash2, Upload, Video, X, type LucideIcon } from "lucide-react-native";
 import { useTheme } from "./theme";
 import { Btn, Card, Chip, Field, Row, ScrollRow, Txt, toast } from "./ui";
 import { courseImg, MTYPES, ROLES, type Material, type MType, type Role } from "./data";
 import { downloadMaterial } from "./files";
-import { createMaterialInDb } from "./materialDb";
+import { createMaterialInDb, deleteMaterialInDb } from "./materialDb";
 
 export const typeStyle: Record<MType, { bg: string; fg: string; icon: LucideIcon }> = {
   Teoría: { bg: "#e3f0f9", fg: "#1d4f7c", icon: FileText },
@@ -14,6 +14,8 @@ export const typeStyle: Record<MType, { bg: string; fg: string; icon: LucideIcon
   "Ejercicios resueltos": { bg: "#fbeec7", fg: "#6b4a00", icon: BadgeCheck },
   Video: { bg: "#e8efeb", fg: "#3d4d44", icon: Video },
 };
+
+const normAuthor = (s?: string) => (s ?? "").trim().toLowerCase();
 
 export function MaterialView({
   role,
@@ -36,13 +38,24 @@ export function MaterialView({
   const canUpload = role === "tutor" || role === "prep";
   const authorName = currentUserName ?? ROLES[role].name;
 
+  const canDeleteMaterial = (m: Material) =>
+    canUpload &&
+    Boolean(normAuthor(authorName)) &&
+    normAuthor(m.by) === normAuthor(authorName);
+
   const [course, setCourse] = useState(initialCourse && courses.includes(initialCourse) ? initialCourse : "Todas");
   const [type, setType] = useState<"Todos" | MType>("Todos");
   const [open, setOpen] = useState(false);
   const [title, setTitle] = useState("");
   const [nType, setNType] = useState<MType>("Teoría");
   const [desc, setDesc] = useState("");
-  const [file, setFile] = useState<{ name: string; uri: string; size?: number } | null>(null);
+  const [file, setFile] = useState<{
+    name: string;
+    uri: string;
+    size?: number;
+    mimeType?: string;
+    webFile?: File;
+  } | null>(null);
   const [saving, setSaving] = useState(false);
   const [viewing, setViewing] = useState<Material | null>(null);
 
@@ -56,10 +69,13 @@ export function MaterialView({
   const pick = async () => {
     const r = await DocumentPicker.getDocumentAsync({ copyToCacheDirectory: true });
     if (!r.canceled && r.assets[0]) {
+      const asset = r.assets[0] as any;
       setFile({
-        name: r.assets[0].name,
-        uri: r.assets[0].uri,
-        size: r.assets[0].size,
+        name: asset.name,
+        uri: asset.uri,
+        size: asset.size,
+        mimeType: asset.mimeType,
+        webFile: asset.file,
       });
     }
   };
@@ -83,6 +99,7 @@ export function MaterialView({
       by: authorName,
       date: "Hoy",
       size: sizeLabel,
+      description: desc.trim() || undefined,
     };
 
     setSaving(true);
@@ -98,6 +115,8 @@ export function MaterialView({
         description: desc.trim() || undefined,
         fileUri: file?.uri ?? null,
         fileName: file?.name ?? null,
+        mimeType: file?.mimeType ?? null,
+        webFile: file?.webFile ?? null,
       });
 
       if (error) {
@@ -115,6 +134,26 @@ export function MaterialView({
     } finally {
       setSaving(false);
     }
+  };
+
+  const removeMaterial = async (m: Material) => {
+    if (!canDeleteMaterial(m)) {
+      return toast.error("Solo puedes eliminar los materiales que tú publicaste.");
+    }
+
+    const snapshot = items;
+    setItems(items.filter((x) => x.id !== m.id));
+
+    const { error } = await deleteMaterialInDb(m);
+    if (error) {
+      setItems(snapshot);
+      toast.error("No se pudo eliminar el material");
+      return;
+    }
+
+    if (viewing?.id === m.id) setViewing(null);
+    if (onSync) await onSync();
+    toast.success("Material eliminado", { description: m.title });
   };
 
   return (
@@ -141,9 +180,12 @@ export function MaterialView({
               {nType === "Video" ? (
                 <Field multiline value={desc} onChangeText={setDesc} placeholder="Enlace del video y breve descripción" height={64} />
               ) : (
-                <Pressable onPress={pick} style={{ borderWidth: 1, borderStyle: "dashed", borderColor: c.border, backgroundColor: c.muted, borderRadius: 12, padding: 16, alignItems: "center" }}>
-                  <Txt size={13} muted>{file?.name ?? "Toca para seleccionar un archivo"}</Txt>
-                </Pressable>
+                <>
+                  <Pressable onPress={pick} style={{ borderWidth: 1, borderStyle: "dashed", borderColor: c.border, backgroundColor: c.muted, borderRadius: 12, padding: 16, alignItems: "center" }}>
+                    <Txt size={13} muted>{file?.name ?? "Toca para seleccionar un archivo (PDF, imagen, PPTX)"}</Txt>
+                  </Pressable>
+                  <Field value={desc} onChangeText={setDesc} placeholder="Descripción opcional del contenido" />
+                </>
               )}
               <Btn label={saving ? "Publicando…" : "Publicar y notificar"} disabled={saving} onPress={() => void publish()} />
             </View>
@@ -180,9 +222,19 @@ export function MaterialView({
                   <Txt size={14.5} weight="600">{m.title}</Txt>
                   <Txt size={12} muted numberOfLines={1} style={{ marginTop: 2 }}>{m.course} · {m.by}</Txt>
                   <Txt size={11.5} muted>{m.date} · {m.size}</Txt>
-                  <Row gap={8} style={{ marginTop: 8 }}>
+                  <Row gap={8} style={{ marginTop: 8, flexWrap: "wrap" }}>
                     <Btn label="Ver" icon={m.type === "Video" ? Video : Eye} variant="secondary" height={32} size={12.5} onPress={() => setViewing(m)} />
-                    {m.type !== "Video" && <Btn label="Descargar" icon={Download} variant="accent" height={32} size={12.5} onPress={() => downloadMaterial(m)} />}
+                    {m.type !== "Video" && <Btn label="Descargar" icon={Download} variant="accent" height={32} size={12.5} onPress={() => void downloadMaterial(m)} />}
+                    {canDeleteMaterial(m) && (
+                      <Btn
+                        label="Eliminar"
+                        icon={Trash2}
+                        variant="outline"
+                        height={32}
+                        size={12.5}
+                        onPress={() => void removeMaterial(m)}
+                      />
+                    )}
                   </Row>
                 </View>
               </Row>
@@ -195,10 +247,22 @@ export function MaterialView({
   );
 }
 
-/** Vista previa del material (equivale al diálogo web). */
+/** Vista previa real del material (PDF/imagen en Web o apertura directa en móvil). */
 function MaterialViewer({ item, onClose }: { item: Material | null; onClose: () => void }) {
   const { c } = useTheme();
   const video = item?.type === "Video";
+  const hasRealUrl = Boolean(item?.url && /^https?:\/\//i.test(item.url));
+  const isImage = Boolean(item?.url && /\.(png|jpe?g|gif|webp)(\?|$)/i.test(item.url));
+
+  const openInBrowser = () => {
+    if (!item?.url) return;
+    if (Platform.OS === "web") {
+      window.open(item.url, "_blank", "noopener,noreferrer");
+    } else {
+      void Linking.openURL(item.url);
+    }
+  };
+
   return (
     <Modal visible={!!item} transparent animationType="fade" onRequestClose={onClose}>
       <Pressable onPress={onClose} style={{ flex: 1, backgroundColor: "rgba(20,35,27,0.55)", justifyContent: "center", padding: 20 }}>
@@ -208,25 +272,80 @@ function MaterialViewer({ item, onClose }: { item: Material | null; onClose: () 
               <Txt size={18} weight="700">{item.title}</Txt>
               <Txt size={12.5} muted>{item.course} · {item.by} · {item.date} · {item.size}</Txt>
             </View>
+
             {video ? (
-              <View style={{ aspectRatio: 16 / 9, borderRadius: 16, backgroundColor: "#14231b", alignItems: "center", justifyContent: "center" }}>
-                <View style={{ width: 56, height: 56, borderRadius: 28, backgroundColor: c.accent, alignItems: "center", justifyContent: "center" }}><Play size={24} color={c.accentFg} /></View>
-                <View style={{ position: "absolute", left: 12, right: 12, bottom: 12, height: 6, borderRadius: 3, backgroundColor: "rgba(255,255,255,0.2)" }}><View style={{ width: "33%", height: 6, borderRadius: 3, backgroundColor: c.accent }} /></View>
+              <View style={{ aspectRatio: 16 / 9, borderRadius: 16, backgroundColor: "#14231b", alignItems: "center", justifyContent: "center", padding: 16, gap: 10 }}>
+                <View style={{ width: 56, height: 56, borderRadius: 28, backgroundColor: c.accent, alignItems: "center", justifyContent: "center" }}>
+                  <Play size={24} color={c.accentFg} />
+                </View>
+                {item.description ? (
+                  <Txt size={12.5} style={{ color: "#ffffff", textAlign: "center" }} numberOfLines={3}>
+                    {item.description}
+                  </Txt>
+                ) : null}
               </View>
+            ) : hasRealUrl ? (
+              isImage ? (
+                <Image
+                  source={{ uri: item.url }}
+                  resizeMode="contain"
+                  style={{ width: "100%", height: 320, borderRadius: 16, backgroundColor: c.card }}
+                />
+              ) : Platform.OS === "web" ? (
+                <View style={{ height: 340, borderRadius: 16, overflow: "hidden", borderWidth: 1, borderColor: c.border, backgroundColor: c.card }}>
+                  <iframe
+                    src={item.url}
+                    title={item.title}
+                    style={{ width: "100%", height: "100%", border: "none" }}
+                  />
+                </View>
+              ) : (
+                <View style={{ borderRadius: 16, borderWidth: 1, borderColor: c.border, backgroundColor: c.card, padding: 20, gap: 10, alignItems: "center" }}>
+                  <FileText size={32} color={c.accent} />
+                  <Txt size={14} weight="600" align="center">Documento disponible en la nube</Txt>
+                  <Txt size={12.5} muted align="center">
+                    Toca "Abrir" para verlo en pantalla completa o "Descargar" para guardarlo.
+                  </Txt>
+                </View>
+              )
             ) : (
               <ScrollView style={{ maxHeight: 256, borderRadius: 16, borderWidth: 1, borderColor: c.border, backgroundColor: c.card }} contentContainerStyle={{ padding: 18, gap: 10 }}>
-                <View style={{ height: 14, width: "75%", borderRadius: 4, backgroundColor: c.fg, opacity: 0.8 }} />
-                {[100, 92, 96, 70, 100, 88, 94, 60].map((w, i) => <View key={i} style={{ height: 8, width: `${w}%`, borderRadius: 4, backgroundColor: c.fg, opacity: 0.15 }} />)}
-                <View style={{ height: 64, borderRadius: 12, backgroundColor: c.secondary }} />
-                {[96, 84, 100, 58].map((w, i) => <View key={i} style={{ height: 8, width: `${w}%`, borderRadius: 4, backgroundColor: c.fg, opacity: 0.15 }} />)}
+                <Row gap={8}>
+                  <FileText size={18} color={c.accent} />
+                  <Txt size={14} weight="600">{item.type}</Txt>
+                </Row>
+                <Txt size={13} muted>
+                  {item.description ||
+                    "Este material de ejemplo no tiene un archivo adjunto en Storage. Sube un PDF o imagen desde «Subir nuevo material» para previsualizarlo aquí."}
+                </Txt>
               </ScrollView>
             )}
+
             <Row gap={8}>
               <Btn label="Cerrar" variant="outline" style={{ flex: 1 }} onPress={onClose} />
               {video ? (
-                <Btn label="Copiar enlace" icon={Link2} style={{ flex: 1 }} onPress={() => toast.success("Enlace listo", { description: `https://guiaucab.ucab.edu.ve/videos/${item.id}` })} />
+                <Btn
+                  label="Abrir enlace"
+                  icon={Link2}
+                  style={{ flex: 1 }}
+                  onPress={() => {
+                    const urlMatch = item.description?.match(/https?:\/\/\S+/);
+                    const target = item.url || urlMatch?.[0];
+                    if (target) {
+                      if (Platform.OS === "web") window.open(target, "_blank", "noopener,noreferrer");
+                      else void Linking.openURL(target);
+                    } else {
+                      toast.success("Enlace listo", { description: `https://guiaucab.ucab.edu.ve/videos/${item.id}` });
+                    }
+                  }}
+                />
               ) : (
-                <Btn label="Descargar" icon={Download} style={{ flex: 1 }} onPress={() => downloadMaterial(item)} />
+                <>
+                  {hasRealUrl && (
+                    <Btn label="Abrir" icon={ExternalLink} variant="secondary" style={{ flex: 1 }} onPress={openInBrowser} />
+                  )}
+                  <Btn label="Descargar" icon={Download} style={{ flex: 1 }} onPress={() => void downloadMaterial(item)} />
+                </>
               )}
             </Row>
           </Pressable>

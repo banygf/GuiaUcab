@@ -1,11 +1,13 @@
 import React, { useEffect, useState } from "react";
 import { Image, Pressable, View } from "react-native";
-import { BadgeCheck, BookOpen, Clock, Send, Sparkles } from "lucide-react-native";
+import { BadgeCheck, BookOpen, Clock, MessageSquareReply, Send, Sparkles } from "lucide-react-native";
 import { useTheme } from "./theme";
 import { Btn, Card, Field, Pill, Row, Select, Txt, toast } from "./ui";
-import { AudioPlayer, AudioRecorder, PhotoPicker } from "./media";
+import { AudioPlayer, PhotoPicker } from "./media";
 import { AUDIENCE, ROLES, canSee, type Audience, type Role, type Thread } from "./data";
 import { createForumReplyInDb, createForumThreadInDb } from "./forumDb";
+
+const norm = (s?: string) => (s ?? "").trim().toLowerCase();
 
 export function ForumView({
   role,
@@ -13,7 +15,7 @@ export function ForumView({
   setThreads,
   courses,
   initialCourse,
-  currentUserId = 1,
+  currentUserId = 27,
   currentUserName,
   onSync,
 }: {
@@ -28,15 +30,14 @@ export function ForumView({
 }) {
   const { c } = useTheme();
   const staff = role === "tutor" || role === "prep";
-  const authorName = currentUserName ?? ROLES[role].name;
-  const roleLabel = role === "tutor" ? "Tutor" : role === "prep" ? "Preparador" : "Estudiante";
+  const authorName = (currentUserName || ROLES[role].name || "Estudiante").trim();
+  const roleLabel = role === "tutor" ? "Profesor" : role === "prep" ? "Preparador" : "Estudiante";
 
   const [filter, setFilter] = useState<"all" | "open">("all");
   const [q, setQ] = useState("");
   const [reply, setReply] = useState<Record<number, string>>({});
   const [qImg, setQImg] = useState<string | undefined>();
   const [replyImg, setReplyImg] = useState<Record<number, string | undefined>>({});
-  const [replyAudio, setReplyAudio] = useState<Record<number, string | undefined>>({});
   const [submitting, setSubmitting] = useState(false);
   const [replying, setReplying] = useState<Record<number, boolean>>({});
 
@@ -58,7 +59,9 @@ export function ForumView({
     courseFilter === "Todas" || courses.includes(courseFilter) ? courseFilter : "Todas";
   const qCourse = courses.includes(qSel) ? qSel : (courses[0] ?? "");
 
-  const visibleThreads = threads.filter((t) => courses.includes(t.course) && canSee(t, role));
+  const visibleThreads = threads.filter(
+    (t) => courses.includes(t.course) && canSee(t, role, authorName)
+  );
   const list = visibleThreads
     .filter(
       (t) =>
@@ -69,15 +72,19 @@ export function ForumView({
 
   const pending = visibleThreads.filter((t) => t.answers.length === 0).length;
 
+  const isThreadAuthor = (t: Thread) => {
+    const tAuthor = norm(t.author);
+    return (
+      (norm(authorName) !== "" && tAuthor === norm(authorName)) ||
+      (norm(ROLES[role].name) !== "" && tAuthor === norm(ROLES[role].name))
+    );
+  };
+
   const mayAnswer = (t: Thread) => {
     const aud = t.audience ?? "all";
-    return (
-      staff ||
-      (t.author !== authorName &&
-        t.author !== ROLES[role].name &&
-        aud !== "prep" &&
-        aud !== "tutor")
-    );
+    if (staff) return true;
+    if (isThreadAuthor(t)) return t.answers.length > 0;
+    return aud !== "prep" && aud !== "tutor";
   };
 
   const ask = async () => {
@@ -139,15 +146,18 @@ export function ForumView({
 
     const text = (reply[id] || "").trim();
     const img = replyImg[id];
-    const audio = replyAudio[id];
-    if (!text && !img && !audio) return;
+    if (!text && !img) return;
 
     const snapshot = threads;
-    const newAns = { by: authorName, role: roleLabel, text, img, audio };
+    const newAns = { by: authorName, role: roleLabel, text, img };
 
     setReplying((prev) => ({ ...prev, [id]: true }));
     setThreads(
-      threads.map((t) => (t.id === id ? { ...t, answers: [...t.answers, newAns], faq: true } : t))
+      threads.map((t) =>
+        t.id === id
+          ? { ...t, answers: [...t.answers, newAns], faq: staff ? true : t.faq }
+          : t
+      )
     );
 
     try {
@@ -158,7 +168,6 @@ export function ForumView({
         roleLabel,
         text,
         img,
-        audio,
       });
 
       if (error) {
@@ -169,10 +178,11 @@ export function ForumView({
 
       setReply((prev) => ({ ...prev, [id]: "" }));
       setReplyImg((prev) => ({ ...prev, [id]: undefined }));
-      setReplyAudio((prev) => ({ ...prev, [id]: undefined }));
       if (onSync) await onSync();
       toast.success("Respuesta publicada", {
-        description: "Quien preguntó recibirá una notificación.",
+        description: staff
+          ? "Quien preguntó recibirá una notificación."
+          : "Tu réplica quedó añadida al hilo.",
       });
     } catch {
       setThreads(snapshot);
@@ -290,6 +300,7 @@ export function ForumView({
         {list.map((t, idx) => {
           const aud = t.audience ?? "all";
           const isReplying = Boolean(replying[t.id]);
+          const ownThread = isThreadAuthor(t);
 
           return (
             <View key={t.id} style={{ gap: 12 }}>
@@ -353,71 +364,74 @@ export function ForumView({
                   {t.author}
                 </Txt>
 
-                {t.answers.map((a, i) => (
-                  <View
-                    key={`${t.id}-ans-${i}`}
-                    style={{
-                      marginTop: 12,
-                      borderRadius: 16,
-                      backgroundColor: c.okBg,
-                      padding: 12,
-                    }}
-                  >
-                    <Row gap={4}>
-                      <BadgeCheck size={14} color={c.primary} />
-                      <Txt size={12} weight="600" color={c.primary}>
-                        {a.by} · {a.role}
-                      </Txt>
-                    </Row>
-                    {a.text ? (
-                      <Txt size={13.5} color={c.fg} style={{ marginTop: 4 }}>
-                        {a.text}
-                      </Txt>
-                    ) : null}
-                    {a.img && (
-                      <Image
-                        source={{ uri: a.img }}
-                        style={{ marginTop: 8, width: "100%", height: 200, borderRadius: 12 }}
-                        resizeMode="cover"
-                      />
-                    )}
-                    {a.audio && (
-                      <View style={{ marginTop: 8 }}>
-                        <AudioPlayer uri={a.audio} />
-                      </View>
-                    )}
-                  </View>
-                ))}
+                {t.answers.map((a, i) => {
+                  const isStaffReply =
+                    a.role === "Profesor" ||
+                    a.role === "Tutor" ||
+                    a.role === "Preparador" ||
+                    a.role === "Preparadora";
 
-                {t.answers.length === 0 &&
-                  !staff &&
-                  (t.author === authorName || t.author === ROLES[role].name) && (
-                    <Row gap={6} style={{ marginTop: 12 }}>
-                      <Clock size={14} color={c.mutedFg} />
-                      <Txt size={12.5} muted>
-                        Esperando respuesta
-                      </Txt>
-                    </Row>
-                  )}
+                  return (
+                    <View
+                      key={`${t.id}-ans-${i}`}
+                      style={{
+                        marginTop: 12,
+                        borderRadius: 16,
+                        backgroundColor: isStaffReply ? c.okBg : c.secondary,
+                        padding: 12,
+                      }}
+                    >
+                      <Row gap={4}>
+                        {isStaffReply ? (
+                          <BadgeCheck size={14} color={c.primary} />
+                        ) : (
+                          <MessageSquareReply size={14} color={c.secondaryFg} />
+                        )}
+                        <Txt
+                          size={12}
+                          weight="600"
+                          color={isStaffReply ? c.primary : c.secondaryFg}
+                        >
+                          {a.by} · {a.role}
+                        </Txt>
+                      </Row>
+                      {a.text ? (
+                        <Txt size={13.5} color={c.fg} style={{ marginTop: 4 }}>
+                          {a.text}
+                        </Txt>
+                      ) : null}
+                      {a.img && (
+                        <Image
+                          source={{ uri: a.img }}
+                          style={{ marginTop: 8, width: "100%", height: 200, borderRadius: 12 }}
+                          resizeMode="cover"
+                        />
+                      )}
+                      {a.audio && (
+                        <View style={{ marginTop: 8 }}>
+                          <AudioPlayer uri={a.audio} />
+                        </View>
+                      )}
+                    </View>
+                  );
+                })}
+
+                {t.answers.length === 0 && !staff && ownThread && (
+                  <Row gap={6} style={{ marginTop: 12 }}>
+                    <Clock size={14} color={c.mutedFg} />
+                    <Txt size={12.5} muted>
+                      Esperando respuesta
+                    </Txt>
+                  </Row>
+                )}
 
                 {mayAnswer(t) && (
                   <View style={{ marginTop: 12, gap: 8 }}>
-                    {replyAudio[t.id] && (
-                      <AudioPlayer
-                        uri={replyAudio[t.id]!}
-                        onRemove={() =>
-                          setReplyAudio((prev) => ({ ...prev, [t.id]: undefined }))
-                        }
-                      />
-                    )}
                     <Row gap={8}>
                       <PhotoPicker
                         img={replyImg[t.id]}
                         onChange={(u) => setReplyImg((prev) => ({ ...prev, [t.id]: u }))}
                         label="Adjuntar foto a la respuesta"
-                      />
-                      <AudioRecorder
-                        onChange={(u) => setReplyAudio((prev) => ({ ...prev, [t.id]: u }))}
                       />
                       <Field
                         round
@@ -425,7 +439,9 @@ export function ForumView({
                         value={reply[t.id] || ""}
                         onChangeText={(v) => setReply((prev) => ({ ...prev, [t.id]: v }))}
                         onSubmitEditing={() => void answer(t.id)}
-                        placeholder="Escribe tu respuesta…"
+                        placeholder={
+                          ownThread ? "Responder o repreguntar…" : "Escribe tu respuesta…"
+                        }
                         style={{ flex: 1 }}
                       />
                       <Pressable

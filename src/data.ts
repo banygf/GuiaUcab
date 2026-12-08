@@ -22,6 +22,8 @@ export const COMMON_SUBJECTS = [
   "Innovación y Emprendimiento",
   "Identidad y Liderazgo I",
   "Identidad y Liderazgo II",
+  "Identidad, Liderazgo y Compromiso I",
+  "Identidad, Liderazgo y Compromiso II",
   "Ecología, Ambiente y Sustentabilidad",
 ];
 
@@ -45,8 +47,16 @@ export const CATALOG: Record<string, { name: string; code: string }[]> = {
   "Ing. Informática": [
     { name: "Cálculo I", code: "MAT-101" },
     { name: "Cálculo II", code: "MAT-102" },
+    { name: "Cálculo Diferencial", code: "MAT-111" },
+    { name: "Cálculo Integral", code: "MAT-112" },
+    { name: "Cálculo Vectorial", code: "MAT-211" },
+    { name: "Matemáticas Discretas", code: "MAT-120" },
+    { name: "Lógica", code: "INF-110" },
     { name: "Algoritmos y Programación", code: "INF-120" },
     { name: "Programación I", code: "INF-101" },
+    { name: "Programación Orientada a Objetos", code: "INF-210" },
+    { name: "Probabilidad y Estadística", code: "EST-210" },
+    { name: "Ingeniería Económica", code: "ECO-220" },
     { name: "Física I", code: "FIS-101" },
     { name: "Física General", code: "FIS-110" },
     { name: "Álgebra Lineal", code: "MAT-201" },
@@ -88,8 +98,17 @@ export const CATALOG: Record<string, { name: string; code: string }[]> = {
     { name: "Innovación y Emprendimiento", code: "INE-100" },
     { name: "Identidad y Liderazgo I", code: "COM-102" },
     { name: "Identidad y Liderazgo II", code: "COM-201" },
+    { name: "Identidad, Liderazgo y Compromiso I", code: "COM-103" },
+    { name: "Identidad, Liderazgo y Compromiso II", code: "COM-203" },
     { name: "Ecología, Ambiente y Sustentabilidad", code: "COM-202" },
   ],
+};
+
+/** Normaliza cualquier salón al formato estándar "Aula AR-10" / "Aula A4-22". */
+export const formatRoom = (room?: string | null) => {
+  if (!room) return "";
+  const clean = room.trim().replace(/^aula\s+/i, "").toUpperCase();
+  return /^(AR|A4)-\d{2}$/.test(clean) ? `Aula ${clean}` : room.trim();
 };
 
 // Aulas: edificios AR y A4; piso 1 = 10–18, piso 2 = 20–28, piso 3 = 30–38.
@@ -102,7 +121,7 @@ const BUILDINGS = ["AR", "A4"];
 export const ROOM_GROUPS = BUILDINGS.flatMap((b) =>
   FLOORS.map((f) => ({
     label: `${b} · Piso ${f.n}`,
-    rooms: Array.from({ length: 9 }, (_, i) => `${b}-${f.from + i}`),
+    rooms: Array.from({ length: 9 }, (_, i) => `Aula ${b}-${f.from + i}`),
   }))
 );
 export const DAYS = ["Lunes", "Martes", "Miércoles", "Jueves", "Viernes"];
@@ -117,6 +136,8 @@ export const HOURS = [
 export const PROFS: string[] = [
   "Christian Metri",
   "Prof. Carlos Mendoza",
+  "Prof. Franklin Bello",
+  "Prof. Sara Bianco",
   "Prof. Elena Rojas",
   "Prof. Ricardo Navarro",
   "Prof. Patricia Lugo",
@@ -129,9 +150,11 @@ export const PROFS: string[] = [
 export const PREPS: string[] = [
   "Albany Gimón",
   "Andrés Herrera",
+  "Gabriel Gutiérrez",
   "Sofía Delgado",
   "Mateo Villarroel",
   "Lucía Barreto",
+  "María García",
 ];
 
 export const SUGGESTED = [
@@ -365,6 +388,91 @@ export function parseTimes(time?: string): [string, string] | null {
   return [hhmm(h1, m1), hhmm(h2, m2)];
 }
 
+const toMinutes = (hhmmStr: string) =>
+  Number(hhmmStr.slice(0, 2)) * 60 + Number(hhmmStr.slice(2, 4));
+
+/** Devuelve el rango [inicio, fin) en minutos desde medianoche para un evento. */
+export function eventRangeMinutes(time?: string): [number, number] | null {
+  const parsed = parseTimes(time);
+  if (!parsed) return null;
+  const start = toMinutes(parsed[0]);
+  let end = toMinutes(parsed[1]);
+  if (end <= start) end = start + 60;
+  return [start, end];
+}
+
+/** Busca si existe otro evento en la misma fecha cuya franja horaria se solape. */
+export function findTimeConflict(
+  events: CalEvent[],
+  candidate: { id?: number; date: string; time?: string }
+): CalEvent | null {
+  const candRange = eventRangeMinutes(candidate.time);
+  if (!candRange) return null;
+  const [cStart, cEnd] = candRange;
+
+  return (
+    events.find((e) => {
+      if (candidate.id !== undefined && e.id === candidate.id) return false;
+      if (e.date !== candidate.date) return false;
+      const evRange = eventRangeMinutes(e.time);
+      if (!evRange) return false;
+      const [eStart, eEnd] = evRange;
+      return cStart < eEnd && cEnd > eStart;
+    }) ?? null
+  );
+}
+
+/**
+- Devuelve un Set con los salones ("Aula AR-14", etc.) ocupados en una fecha/día y franja horaria.
+- Revisa tanto las tutorías fijas semanales como los eventos agendados en el calendario.
+ */
+export function getOccupiedRooms(params: {
+  tuts?: Tut[];
+  events?: CalEvent[];
+  date?: string; // YYYY-MM-DD
+  day?: string; // "Lunes" | "Martes" | ...
+  time?: string; // "2:00 – 3:30 p. m."
+  sem?: string;
+  ignoreTutId?: number;
+  ignoreEventId?: number;
+}): Set<string> {
+  const occupied = new Set<string>();
+  const targetRange = eventRangeMinutes(params.time);
+  if (!targetRange) return occupied;
+  const [tStart, tEnd] = targetRange;
+
+  const overlaps = (otherTime?: string) => {
+    const r = eventRangeMinutes(otherTime);
+    if (!r) return false;
+    return tStart < r[1] && tEnd > r[0];
+  };
+
+  const DAY_NAMES = ["Domingo", "Lunes", "Martes", "Miércoles", "Jueves", "Viernes", "Sábado"];
+  const targetDay = params.date ? DAY_NAMES[parse(params.date).getDay()] : params.day;
+  const activeSem = params.sem ?? SEM;
+
+  for (const t of params.tuts ?? []) {
+    if (params.ignoreTutId !== undefined && t.id === params.ignoreTutId) continue;
+    if (t.sem && t.sem !== activeSem) continue;
+    if (!t.room || !t.day || !t.hour) continue;
+    if (targetDay && t.day.trim().toLowerCase() === targetDay.trim().toLowerCase() && overlaps(t.hour)) {
+      occupied.add(formatRoom(t.room));
+    }
+  }
+
+  if (params.date) {
+    for (const e of params.events ?? []) {
+      if (params.ignoreEventId !== undefined && e.id === params.ignoreEventId) continue;
+      if (!e.place || e.date !== params.date) continue;
+      if (overlaps(e.time)) {
+        occupied.add(formatRoom(e.place));
+      }
+    }
+  }
+
+  return occupied;
+}
+
 export function googleUrl(e: CalEvent) {
   const cleanDate = /^\d{4}-\d{2}-\d{2}$/.test(e.date) ? e.date : iso(TODAY);
   const d = cleanDate.replace(/-/g, "");
@@ -521,8 +629,16 @@ const u = (id: string) =>
 export const COURSE_IMG: Record<string, string> = {
   "Cálculo I": u("photo-1635372722656-389f87a941b7"),
   "Cálculo II": u("photo-1635372722656-389f87a941b7"),
+  "Cálculo Diferencial": u("photo-1509228468518-180dd4864904"),
+  "Cálculo Integral": u("photo-1596495578065-6e0763fa1178"),
+  "Cálculo Vectorial": u("photo-1635070041078-e363dbe005cb"),
+  "Matemáticas Discretas": u("photo-1518133910546-b6c2fb7d79e3"),
+  "Lógica": u("photo-1509228627152-72ae9ae6848d"),
   "Algoritmos y Programación": u("photo-1515879218367-8466d910aaa4"),
   "Programación I": u("photo-1515879218367-8466d910aaa4"),
+  "Programación Orientada a Objetos": u("photo-1555066931-4365d14bab8c"),
+  "Probabilidad y Estadística": u("photo-1551288049-bebda4e38f71"),
+  "Ingeniería Económica": u("photo-1460925895917-afdab827c52f"),
   "Física I": u("photo-1633493702341-4d04841df53b"),
   "Física General": u("photo-1633493702341-4d04841df53b"),
   "Álgebra Lineal": u("photo-1524351543168-8e38787614e9"),
@@ -535,7 +651,26 @@ export const COURSE_IMG: Record<string, string> = {
   "Competencia Textual": u("photo-1455390582262-044cdead277a"),
   "Identidad y Liderazgo I": u("photo-1522202176988-66273c2fd55f"),
   "Identidad y Liderazgo II": u("photo-1517245386807-bb43f82c33c4"),
+  "Identidad, Liderazgo y Compromiso I": u("photo-1522202176988-66273c2fd55f"),
+  "Identidad, Liderazgo y Compromiso II": u("photo-1517245386807-bb43f82c33c4"),
   "Ecología, Ambiente y Sustentabilidad": u("photo-1441974231531-c6227db76b6e"),
 };
-export const courseImg = (name: string) =>
-  COURSE_IMG[name] ?? COURSE_IMG["Física General"];
+
+const normCourse = (s?: string) =>
+  (s ?? "")
+    .trim()
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "");
+
+export const courseImg = (name?: string) => {
+  const raw = (name ?? "").trim();
+  if (COURSE_IMG[raw]) return COURSE_IMG[raw];
+
+  const target = normCourse(raw);
+  const foundKey = Object.keys(COURSE_IMG).find((k) => normCourse(k) === target);
+  if (foundKey) return COURSE_IMG[foundKey];
+
+  if (target.includes("logica")) return COURSE_IMG["Lógica"];
+  return COURSE_IMG["Física General"];
+};

@@ -1,10 +1,32 @@
-import React, { useContext, useState } from "react";
+import React, { useContext, useMemo, useState } from "react";
 import { Linking, Pressable, View } from "react-native";
 import { AlertTriangle, Bell, BellRing, CalendarPlus, Check, ChevronDown, ChevronLeft, ChevronRight, Clock, MapPin, Pencil, Plus, Trash2, X } from "lucide-react-native";
 import { useTheme } from "./theme";
-import { Btn, Card, Field, LinkText, Pill, Row, Select, Txt, toast } from "./ui";
+import { Btn, Card, Field, LinkText, Pill, Row, Select, SelectOrType, Txt, toast } from "./ui";
 import { ScrollCtx } from "./parts";
-import { ALLOWED, KIND, MONTHS, TODAY, canEdit, daysFrom, fmtDate, googleUrl, iso, parse, shown, visible, when, type CalEvent, type CalKind, type Role } from "./data";
+import {
+  ALLOWED,
+  HOURS,
+  KIND,
+  MONTHS,
+  ROOM_GROUPS,
+  TODAY,
+  canEdit,
+  daysFrom,
+  fmtDate,
+  formatRoom,
+  getOccupiedRooms,
+  googleUrl,
+  iso,
+  parse,
+  shown,
+  visible,
+  when,
+  type CalEvent,
+  type CalKind,
+  type Role,
+  type Tut,
+} from "./data";
 import { createCalendarEventInDb, deleteCalendarEventInDb, updateCalendarEventInDb } from "./calendarDb";
 
 const WEEK = ["L", "M", "M", "J", "V", "S", "D"];
@@ -15,6 +37,7 @@ export function CalendarView({
   events,
   setEvents,
   courses,
+  tuts = [],
   currentUserId,
   onSync,
 }: {
@@ -23,6 +46,7 @@ export function CalendarView({
   events: CalEvent[];
   setEvents: React.Dispatch<React.SetStateAction<CalEvent[]>>;
   courses: string[];
+  tuts?: Tut[];
   currentUserId?: number;
   onSync?: () => Promise<void> | void;
 }) {
@@ -50,6 +74,36 @@ export function CalendarView({
   while (cells.length % 7) cells.push(null);
   const courseVal = courses.includes(course) ? course : courses[0] ?? "";
 
+  const occupiedRooms = useMemo(
+    () =>
+      getOccupiedRooms({
+        tuts,
+        events,
+        date: /^\d{4}-\d{2}-\d{2}$/.test(date) ? date : undefined,
+        time: time.trim() || undefined,
+        ignoreEventId: editId ?? undefined,
+      }),
+    [tuts, events, date, time, editId]
+  );
+
+  const roomOptions = useMemo(
+    () => [
+      { label: "Virtual · Google Meet", value: "Virtual · Meet", group: "Modalidad en línea" },
+      ...ROOM_GROUPS.flatMap((g) =>
+        g.rooms.map((r) => {
+          const isOccupied = occupiedRooms.has(r);
+          return {
+            label: isOccupied ? `${r} · Ocupado` : r,
+            value: r,
+            group: g.label,
+            disabled: isOccupied,
+          };
+        })
+      ),
+    ],
+    [occupiedRooms]
+  );
+
   const reset = () => {
     setOpen(false);
     setEditId(null);
@@ -73,7 +127,7 @@ export function CalendarView({
     setCourse(e.course);
     setDate(e.date);
     setTime(e.time ?? "");
-    setPlace(e.place ?? "");
+    setPlace(e.place ? formatRoom(e.place) : "");
     setOpen(true);
     toTop();
   };
@@ -84,13 +138,20 @@ export function CalendarView({
     if (kind === "tutoria" && !time.trim()) return toast.error("Indica el horario de la tutoría");
     if (kind !== "personal" && !courseVal) return toast.error("Inscríbete en una tutoría para usar esta opción");
 
+    const normalizedPlace = place.trim() ? formatRoom(place.trim()) : undefined;
+    if (kind === "tutoria" && normalizedPlace && occupiedRooms.has(normalizedPlace)) {
+      return toast.error(
+        `El salón ${normalizedPlace} está ocupado el ${fmtDate(date)} (${time.trim()}). Elige otro salón libre.`
+      );
+    }
+
     const data = {
       kind,
       title: title.trim(),
       course: kind === "personal" ? "Personal" : courseVal,
       date,
       time: time.trim() || undefined,
-      place: place.trim() || undefined,
+      place: normalizedPlace,
     };
 
     const snapshot = events;
@@ -119,7 +180,11 @@ export function CalendarView({
 
         if (error) {
           setEvents(snapshot);
-          toast.error("No se pudo actualizar el evento en Supabase");
+          toast.error(
+            (error as any)?.message?.includes("Salón ocupado")
+              ? (error as any).message
+              : "No se pudo actualizar el evento en Supabase"
+          );
           return;
         }
 
@@ -161,7 +226,11 @@ export function CalendarView({
 
         if (error) {
           setEvents(snapshot);
-          toast.error("No se pudo guardar el evento en Supabase");
+          toast.error(
+            (error as any)?.message?.includes("Salón ocupado")
+              ? (error as any).message
+              : "No se pudo guardar el evento en Supabase"
+          );
           return;
         }
 
@@ -247,6 +316,7 @@ export function CalendarView({
             .sort((a, b) => a.date.localeCompare(b.date))[0]
         : null;
     const K = KIND[e.kind];
+    const displayPlace = e.place ? formatRoom(e.place) : "";
     const Inner = (
       <View>
         <Row gap={8} style={{ flexWrap: "wrap" }}>
@@ -257,7 +327,7 @@ export function CalendarView({
         </Row>
         <Txt size={15} weight="600" style={{ marginTop: 8 }}>{e.title}</Txt>
         {e.time && <Row gap={6} style={{ marginTop: 4 }}><Clock size={14} color={c.mutedFg} /><Txt size={12.5} muted>{e.time}</Txt></Row>}
-        {e.place && <Row gap={6} style={{ marginTop: 2 }}><MapPin size={14} color={c.mutedFg} /><Txt size={12.5} muted>{e.place}</Txt></Row>}
+        {displayPlace ? <Row gap={6} style={{ marginTop: 2 }}><MapPin size={14} color={c.mutedFg} /><Txt size={12.5} muted>{displayPlace}</Txt></Row> : null}
         {e.kind === "evaluacion" && (
           <Row gap={6} style={{ marginTop: 6 }}>
             {prior ? <Check size={14} color={c.okFg} /> : <AlertTriangle size={14} color="#8a5a00" />}
@@ -316,8 +386,34 @@ export function CalendarView({
           <Field value={title} onChangeText={setTitle} placeholder={kind === "evaluacion" ? "Ej. Segundo parcial" : kind === "tutoria" ? "Ej. Repaso previo al parcial" : "Título"} />
           {kind !== "personal" && courses.length > 0 && <Select title="Materia" value={courseVal} onChange={setCourse} options={courses.map((x) => ({ label: x, value: x }))} />}
           <Field value={date} onChangeText={setDate} placeholder="Fecha AAAA-MM-DD" keyboardType="numbers-and-punctuation" maxLength={10} />
-          <Field value={time} onChangeText={setTime} placeholder={kind === "tutoria" ? "Horario, ej. 4:15 – 5:45 p. m." : "Hora (opcional)"} />
-          {kind === "tutoria" && <Field value={place} onChangeText={setPlace} placeholder="Lugar, ej. Aula AR-12 o Virtual · Meet" />}
+          {kind === "tutoria" ? (
+            <SelectOrType
+              title="Horario de la tutoría"
+              value={time}
+              onChange={setTime}
+              options={HOURS.map((h) => ({ label: h, value: h }))}
+              placeholder="Ej. 4:15 – 5:45 p. m."
+            />
+          ) : (
+            <Field value={time} onChangeText={setTime} placeholder="Hora (opcional)" />
+          )}
+          {kind === "tutoria" && (
+            <SelectOrType
+              title="Salón o lugar"
+              value={place}
+              onChange={(val) => {
+                const formatted = formatRoom(val);
+                if (occupiedRooms.has(formatted)) {
+                  toast.error(`${formatted} está ocupado en esa fecha y hora.`);
+                  return;
+                }
+                setPlace(formatted);
+              }}
+              options={roomOptions}
+              empty="Sin salón asignado"
+              placeholder="Ej. Aula AR-12 o Virtual · Meet"
+            />
+          )}
           <Btn label={saving ? "Guardando…" : editId !== null ? "Guardar cambios" : kind === "personal" ? "Guardar en mi calendario" : "Guardar"} disabled={saving} onPress={() => void submit()} />
         </Card>
       )}

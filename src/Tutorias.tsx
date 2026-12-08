@@ -51,6 +51,8 @@ import {
   SUGGESTED,
   attendance,
   base,
+  formatRoom,
+  getOccupiedRooms,
   inScope,
   isCommonCourse,
   sched,
@@ -68,6 +70,29 @@ import {
   togglePrepApplicationInDb,
   updateTutoriaInDb,
 } from "./tutoriasDb";
+
+const getGreeting = () => {
+  const h = new Date().getHours();
+  if (h < 12) return "Buenos días,";
+  if (h < 19) return "Buenas tardes,";
+  return "Buenas noches,";
+};
+
+const formatStudentCedula = (person: { id: string; name?: string; cedula?: string }) => {
+  const raw = String((person as any).cedula ?? "").trim();
+  if (raw) return raw.startsWith("V-") ? raw : `V-${raw}`;
+  const idStr = String(person.id ?? "").trim();
+  if (/^V-/i.test(idStr)) return idStr.toUpperCase();
+  const num = Number(idStr.replace(/\D/g, "")) || 1;
+  if (num > 1000000) {
+    return `V-${num.toString().replace(/\B(?=(\d{3})+(?!\d))/g, ".")}`;
+  }
+  const seed = (person.name ?? "")
+    .split("")
+    .reduce((acc, ch) => acc + ch.charCodeAt(0), num * 97);
+  const generated = 27800000 + (seed % 3200000);
+  return `V-${generated.toString().replace(/\B(?=(\d{3})+(?!\d))/g, ".")}`;
+};
 
 const useWidth = () => {
   const [w, setW] = useState(0);
@@ -815,6 +840,7 @@ export function TutorChat({
 
 export function StudentTutorias({
   tuts,
+  allTuts,
   update,
   chats,
   setChats,
@@ -824,6 +850,7 @@ export function StudentTutorias({
   onSync,
 }: {
   tuts: Tut[];
+  allTuts?: Tut[];
   update: UpdateTut;
   chats: ChatMsg[];
   setChats: (m: ChatMsg[]) => void;
@@ -832,16 +859,20 @@ export function StudentTutorias({
   career?: string;
   onSync?: () => Promise<void> | void;
 }) {
-  const { c } = useTheme();
+  const { c, dark } = useTheme();
   const openCourse = useOpenCourse();
   const [tab, setTab] = useState<"avail" | "mine">("avail");
   const [scope, setScope] = useState<"all" | "career" | "common">("all");
   const studentKey = String(currentUserId);
   const displayName = currentUserName || ME.name || "Estudiante";
+  const sourceTuts = allTuts ?? tuts;
 
   const list = tuts.filter(
     (t) =>
-      t.sem === SEM && (!career || t.career === career || t.career === COMMON)
+      !career ||
+      t.career === career ||
+      t.career === COMMON ||
+      isCommonCourse(t.name, t.career)
   );
   const mine = list.filter((t) =>
     t.enrolled.some(
@@ -854,30 +885,29 @@ export function StudentTutorias({
     (t) => scope === "all" || (scope === "common") === isCommonCourse(t.name, t.career)
   );
 
-  const teachingCoursesInSem = useMemo(() => {
+  const myTeachingCoursesSet = useMemo(() => {
     if (!currentUserName) return new Set<string>();
+    const cleanMe = currentUserName.trim().toLowerCase();
     return new Set(
-      tuts
+      sourceTuts
         .filter(
           (t) =>
-            t.sem === SEM &&
-            (t.tutor === currentUserName || t.prep === currentUserName)
+            t.tutor?.trim().toLowerCase() === cleanMe ||
+            t.prep?.trim().toLowerCase() === cleanMe
         )
-        .map((t) => t.name.toLowerCase())
+        .map((t) => t.name.trim().toLowerCase())
     );
-  }, [tuts, currentUserName]);
+  }, [sourceTuts, currentUserName]);
 
   const enrolledCourseProfessorMap = useMemo(() => {
     const map = new Map<string, { tutId: number; tutor: string | null }>();
     tuts
-      .filter(
-        (t) =>
-          t.sem === SEM &&
-          t.enrolled.some(
-            (e) =>
-              String(e.id) === studentKey ||
-              (currentUserName && e.name === currentUserName)
-          )
+      .filter((t) =>
+        t.enrolled.some(
+          (e) =>
+            String(e.id) === studentKey ||
+            (currentUserName && e.name === currentUserName)
+        )
       )
       .forEach((t) => {
         map.set(t.name.toLowerCase(), { tutId: t.id, tutor: t.tutor ?? null });
@@ -889,9 +919,9 @@ export function StudentTutorias({
     if (t.enrolled.length >= t.cap) {
       return toast.error("Esta sección ya no tiene cupos disponibles");
     }
-    if (currentUserName && teachingCoursesInSem.has(t.name.toLowerCase())) {
+    if (currentUserName && myTeachingCoursesSet.has(t.name.trim().toLowerCase())) {
       return toast.error(
-        "No puedes inscribirte en una materia que ya impartes este semestre"
+        "No puedes inscribirte en una materia de la cual ya eres preparador o tutor"
       );
     }
     const existingEnrolled = enrolledCourseProfessorMap.get(t.name.toLowerCase());
@@ -908,7 +938,11 @@ export function StudentTutorias({
     });
     const { error } = await setEnrollmentInDb(t.id, currentUserId, true);
     if (error) {
-      toast.error("No se pudo guardar la inscripción");
+      toast.error(
+        (error as any)?.message?.includes("Choque de horario")
+          ? (error as any).message
+          : "No se pudo guardar la inscripción"
+      );
       if (onSync) await onSync();
       return;
     }
@@ -937,10 +971,8 @@ export function StudentTutorias({
   };
 
   const apply = async (t: Tut) => {
-    if (currentUserName && teachingCoursesInSem.has(t.name.toLowerCase())) {
-      return toast.error(
-        "Ya eres tutor o preparador de esta materia este semestre"
-      );
+    if (currentUserName && myTeachingCoursesSet.has(t.name.trim().toLowerCase())) {
+      return toast.error("Ya eres preparador o tutor de esta materia");
     }
     const has = t.applicants.some(
       (a) =>
@@ -1014,7 +1046,7 @@ export function StudentTutorias({
           <Txt size={14} muted align="center" style={{ paddingVertical: 32 }}>
             {tab === "mine"
               ? "Aún no te has inscrito en ninguna tutoría."
-              : "No hay tutorías publicadas."}
+              : "No hay tutorías publicadas para tu carrera y semestre."}
           </Txt>
         )}
         {shown.map((t) => {
@@ -1023,9 +1055,18 @@ export function StudentTutorias({
               String(e.id) === studentKey ||
               (currentUserName && e.name === currentUserName)
           );
-          const isTeacherOfCourse = Boolean(
-            currentUserName && teachingCoursesInSem.has(t.name.toLowerCase())
+          const cleanMe = currentUserName.trim().toLowerCase();
+          const isOwnTeachingSection = Boolean(
+            cleanMe &&
+              (t.prep?.trim().toLowerCase() === cleanMe ||
+                t.tutor?.trim().toLowerCase() === cleanMe)
           );
+          const isOtherPrepSameCourse = Boolean(
+            cleanMe &&
+              !isOwnTeachingSection &&
+              myTeachingCoursesSet.has(t.name.trim().toLowerCase())
+          );
+
           const enrolledInSameCourse = enrolledCourseProfessorMap.get(
             t.name.toLowerCase()
           );
@@ -1042,7 +1083,20 @@ export function StudentTutorias({
           const commonTag = isCommonCourse(t.name, t.career);
 
           return (
-            <Card key={t.id} pad={0} style={{ overflow: "hidden" }}>
+            <Card
+              key={t.id}
+              pad={0}
+              style={{
+                overflow: "hidden",
+                ...(isOtherPrepSameCourse
+                  ? {
+                      backgroundColor: dark ? "#1E293B" : "#E5E7EB",
+                      borderColor: dark ? "#334155" : "#CBD5E1",
+                      opacity: 0.62,
+                    }
+                  : {}),
+              }}
+            >
               <TImg name={t.name} height={112} />
               <View style={{ padding: 16, gap: 12 }}>
                 <Row style={{ justifyContent: "space-between", alignItems: "flex-start" }}>
@@ -1051,22 +1105,39 @@ export function StudentTutorias({
                       {t.code}
                       {commonTag ? " · Materia común" : ""}
                     </Txt>
-                    <Txt size={18} weight="700">
+                    <Txt
+                      size={18}
+                      weight="700"
+                      style={
+                        isOtherPrepSameCourse
+                          ? { color: dark ? "#94A3B8" : "#4B5563" }
+                          : undefined
+                      }
+                    >
                       {t.name}
                     </Txt>
                   </View>
-                  {isIn && <Pill label="Inscrito" bg={c.okBg} fg={c.okFg} />}
-                  {isTeacherOfCourse && (
+                  {isIn && !isOtherPrepSameCourse && (
+                    <Pill label="Inscrito" bg={c.okBg} fg={c.okFg} />
+                  )}
+                  {isOwnTeachingSection && (
                     <Pill
-                      label="Ya impartes esta materia"
-                      bg={c.accent}
-                      fg={c.accentFg}
+                      label="Tu sección (Preparador)"
+                      bg={c.secondary}
+                      fg={c.secondaryFg}
+                    />
+                  )}
+                  {isOtherPrepSameCourse && (
+                    <Pill
+                      label="Bloqueada · Otro preparador"
+                      bg={dark ? "#334155" : "#D1D5DB"}
+                      fg={dark ? "#CBD5E1" : "#374151"}
                     />
                   )}
                 </Row>
                 <Assignment t={t} />
                 <CapBar t={t} />
-                {isIn && (
+                {isIn && !isOtherPrepSameCourse && (
                   <TutorChat
                     t={t}
                     msgs={chats}
@@ -1077,7 +1148,7 @@ export function StudentTutorias({
                     onSync={onSync}
                   />
                 )}
-                {!isTeacherOfCourse && (
+                {!isOtherPrepSameCourse && !isOwnTeachingSection ? (
                   <Row gap={8} style={{ flexWrap: "wrap" }}>
                     {isIn ? (
                       <Btn
@@ -1130,13 +1201,45 @@ export function StudentTutorias({
                       />
                     )}
                   </Row>
+                ) : isOwnTeachingSection ? (
+                  <Btn
+                    label="Gestionar mi tutoría"
+                    trailing={ChevronRight}
+                    variant="secondary"
+                    height={40}
+                    size={13.5}
+                    onPress={() => openCourse(t.name)}
+                  />
+                ) : (
+                  <View
+                    style={{
+                      backgroundColor: dark ? "#0F172A" : "#D1D5DB",
+                      borderRadius: 10,
+                      paddingVertical: 8,
+                      paddingHorizontal: 12,
+                    }}
+                  >
+                    <Txt
+                      size={12}
+                      weight="600"
+                      style={{
+                        color: dark ? "#94A3B8" : "#374151",
+                        textAlign: "center",
+                      }}
+                    >
+                      Sección dictada por otro preparador de esta materia
+                    </Txt>
+                  </View>
                 )}
-                {!t.prep && !isTeacherOfCourse && !alreadyEnrolledInOtherSection && (
-                  <Txt size={12} muted>
-                    {t.applicants.length} postulante(s) a preparador · la coordinación
-                    elegirá uno.
-                  </Txt>
-                )}
+                {!t.prep &&
+                  !isOtherPrepSameCourse &&
+                  !isOwnTeachingSection &&
+                  !alreadyEnrolledInOtherSection && (
+                    <Txt size={12} muted>
+                      {t.applicants.length} postulante(s) a preparador · la coordinación
+                      elegirá uno.
+                    </Txt>
+                  )}
               </View>
             </Card>
           );
@@ -1158,7 +1261,7 @@ export function TutorSummary({ tuts, name }: { tuts: Tut[]; name: string }) {
     <View style={{ gap: 8 }}>
       {mine.map((t) => {
         const open = openId === t.id;
-        const cleanRoom = t.room ? t.room.replace(/^Aula\s+/i, "").trim() : "";
+        const formattedRoom = formatRoom(t.room);
         return (
           <Card key={t.id} pad={0} radius={16} style={{ overflow: "hidden" }}>
             <Pressable
@@ -1170,9 +1273,8 @@ export function TutorSummary({ tuts, name }: { tuts: Tut[]; name: string }) {
                   {t.name}
                 </Txt>
                 <Txt size={12.5} muted numberOfLines={1}>
-                  {[sched(t), cleanRoom && `Aula ${cleanRoom}`]
-                    .filter(Boolean)
-                    .join(" · ") || "Horario por asignar"}
+                  {[sched(t), formattedRoom].filter(Boolean).join(" · ") ||
+                    "Horario por asignar"}
                 </Txt>
                 <Txt size={12} muted>
                   {t.enrolled.length}/{t.cap} inscritos · {attendance(t)}% asistencia
@@ -1342,6 +1444,8 @@ function CareerBar({
 export function CoordHome({
   name,
   semester,
+  sem: controlledSem,
+  setSem: onSemChange,
   tuts,
   career,
   setCareer,
@@ -1349,21 +1453,27 @@ export function CoordHome({
 }: {
   name: string;
   semester?: string;
+  sem?: string;
+  setSem?: (s: string) => void;
   tuts: Tut[];
   career: string;
   setCareer: (c: string) => void;
   go: (t: "enrolled" | "courses") => void;
 }) {
   const { c } = useTheme();
-  const [sem, setSem] = useState(semester ?? SEM);
+  const CURRENT_TERM = SEM;
+  const PAST_TERM = "Mar/Jul 26";
+  const [localSem, setLocalSem] = useState(controlledSem ?? semester ?? CURRENT_TERM);
+  const sem = controlledSem ?? localSem;
+  const setSem = (next: string) => {
+    setLocalSem(next);
+    onSemChange?.(next);
+  };
   const [q, setQ] = useState("");
   const openCourse = useOpenCourse();
   const { w, onLayout } = useWidth();
 
-  const semOptions = useMemo(
-    () => Array.from(new Set([SEM, ...tuts.map((t) => t.sem)])),
-    [tuts]
-  );
+  const semOptions = useMemo(() => [CURRENT_TERM, PAST_TERM], [CURRENT_TERM]);
 
   const rows = tuts.filter((t) => inScope(t, career, sem));
   const total = rows.reduce((a, t) => a + t.enrolled.length, 0);
@@ -1391,27 +1501,31 @@ export function CoordHome({
     <View style={{ gap: 16, paddingBottom: 24 }}>
       <View>
         <Txt size={13} muted>
-          Bienvenida,
+          {getGreeting()}
         </Txt>
         <Txt size={26} weight="700">
           {name.split(" ").slice(0, 2).join(" ")}
         </Txt>
-        <Row gap={8} style={{ marginTop: 4, flexWrap: "wrap", alignItems: "center" }}>
+        <Row gap={8} style={{ marginTop: 6, flexWrap: "wrap", alignItems: "center" }}>
           <Txt size={13} muted>
             Panel de control
           </Txt>
-          <View style={{ flexShrink: 1, maxWidth: "60%" }}>
+          <View style={{ flexShrink: 1 }}>
             <Select
               value={sem}
               onChange={setSem}
-              options={semOptions.map((s) => ({ label: s, value: s }))}
-              title="Semestre"
+              options={semOptions.map((s) => ({
+                label: s,
+                value: s,
+              }))}
+              title="Período académico"
               round
-              style={{ minHeight: 28, paddingHorizontal: 10 }}
+              style={{ minHeight: 30, paddingHorizontal: 12 }}
             />
           </View>
         </Row>
       </View>
+
       <CareerBar career={career} setCareer={setCareer} />
       <Row
         gap={10}
@@ -1466,7 +1580,7 @@ export function CoordHome({
           )}
         </Card>
       )}
-      {pending > 0 && sem === SEM && (
+      {pending > 0 && (
         <Pressable
           onPress={() => go("courses")}
           style={{
@@ -1490,7 +1604,7 @@ export function CoordHome({
       )}
       <Card>
         <Txt size={16} weight="600">
-          Estadísticas
+          Estadísticas · {sem}
         </Txt>
         <Txt size={12.5} muted style={{ marginTop: 2 }}>
           {rows.length} tutorías · {total} inscritos · {avg}% asistencia
@@ -1565,7 +1679,7 @@ export function ManageTut({
   onSync?: () => Promise<void> | void;
 }) {
   const { c } = useTheme();
-  const [room, setRoom] = useState(t.room || "");
+  const [room, setRoom] = useState(formatRoom(t.room || ""));
   const [day, setDay] = useState(t.day || DAYS[0]);
   const [hour, setHour] = useState(t.hour || HOURS[0]);
   const [tutor, setTutor] = useState(t.tutor ?? "");
@@ -1577,7 +1691,7 @@ export function ManageTut({
   const [custom, setCustom] = useState("");
 
   useEffect(() => {
-    setRoom(t.room || "");
+    setRoom(formatRoom(t.room || ""));
     setDay(t.day || DAYS[0]);
     setHour(t.hour || HOURS[0]);
     setTutor(t.tutor ?? "");
@@ -1593,6 +1707,18 @@ export function ManageTut({
     if (v && !mats.includes(v)) setMats([...mats, v]);
     setCustom("");
   };
+
+  const occupiedRooms = useMemo(
+    () =>
+      getOccupiedRooms({
+        tuts: allTuts,
+        day: day || DAYS[0],
+        time: hour.trim() || HOURS[0],
+        sem: t.sem,
+        ignoreTutId: t.id,
+      }),
+    [allTuts, day, hour, t.sem, t.id]
+  );
 
   const targetCourseName = (cname.trim() || t.name).toLowerCase();
 
@@ -1655,6 +1781,9 @@ export function ManageTut({
   const save = async () => {
     const cleanTutor = tutor.trim() || null;
     const cleanPrep = prep.trim() || null;
+    const cleanRoom = formatRoom(room.trim());
+    const cleanDay = day || DAYS[0];
+    const cleanHour = hour.trim() || HOURS[0];
 
     if (cleanTutor && cleanPrep && cleanTutor.toLowerCase() === cleanPrep.toLowerCase()) {
       return toast.error(
@@ -1670,13 +1799,21 @@ export function ManageTut({
       if (err) return toast.error(err);
     }
 
+    if (cleanRoom && cleanRoom.toLowerCase() !== "por asignar") {
+      if (occupiedRooms.has(cleanRoom)) {
+        return toast.error(
+          `El salón ${cleanRoom} está bloqueado/ocupado el ${cleanDay} (${cleanHour}). Elige otro salón libre.`
+        );
+      }
+    }
+
     const patch: Partial<Tut> = {
       name: cname.trim() || t.name,
       code: ccode.trim() || t.code,
       cap: Math.max(Number(ccap) || 1, t.enrolled.length, 1),
-      room: room.trim(),
-      day: day || DAYS[0],
-      hour: hour.trim() || HOURS[0],
+      room: cleanRoom,
+      day: cleanDay,
+      hour: cleanHour,
       tutor: cleanTutor,
       prep: cleanPrep,
       materials: mats,
@@ -1688,14 +1825,14 @@ export function ManageTut({
       toast.error("No se pudo guardar en la base de datos", {
         description:
           (error as any)?.message ??
-          "Verifica las columnas de la tabla tutorias en Supabase.",
+          "El salón o horario seleccionado ya está ocupado.",
       });
       if (onSync) await onSync();
       return;
     }
     if (onSync) await onSync();
     toast.success("Asignación guardada", {
-      description: "Se notificó al equipo y a los inscritos.",
+      description: "Salón y horario actualizados en tiempo real.",
     });
   };
 
@@ -1735,8 +1872,21 @@ export function ManageTut({
     </Txt>
   );
   const roomOpts = ROOM_GROUPS.flatMap((g) =>
-    g.rooms.map((r) => ({ label: `Aula ${r}`, value: r, group: g.label }))
+    g.rooms.map((r) => {
+      const isOccupied = occupiedRooms.has(r);
+      return {
+        label: isOccupied ? `${r} · Ocupado` : r,
+        value: r,
+        group: g.label,
+        disabled: isOccupied,
+      };
+    })
   );
+  const profOpts = Array.from(new Set(["Christian Metri", "Prof. Sara Bianco", ...PROFS])).map((p) => ({
+    label: p,
+    value: p,
+  }));
+
   return (
     <View
       style={{
@@ -1782,7 +1932,7 @@ export function ManageTut({
             title="Tutor"
             value={tutor}
             onChange={setTutor}
-            options={PROFS.map((p) => ({ label: p, value: p }))}
+            options={profOpts}
             empty="Sin asignar"
             placeholder="Nombre del profesor"
           />
@@ -1826,7 +1976,7 @@ export function ManageTut({
                         {a.name}
                       </Txt>
                       <Txt size={12} muted>
-                        Carnet {a.id}
+                        C.I. {formatStudentCedula(a)}
                       </Txt>
                     </View>
                     {chosen ? (
@@ -1865,10 +2015,19 @@ export function ManageTut({
           <SelectOrType
             title="Salón"
             value={room}
-            onChange={setRoom}
+            onChange={(val) => {
+              const formatted = formatRoom(val);
+              if (occupiedRooms.has(formatted)) {
+                toast.error(
+                  `${formatted} está ocupado el ${day || DAYS[0]} (${hour || HOURS[0]}).`
+                );
+                return;
+              }
+              setRoom(formatted);
+            }}
             options={roomOpts}
             empty="Sin asignar"
-            placeholder="Ej. A4-15 o Lab. de Física"
+            placeholder="Ej. Aula A4-15 o Lab. de Física"
           />
         </View>
         <Row gap={8} style={{ alignItems: "flex-start" }}>
@@ -1981,6 +2140,8 @@ export function CoordTutorias({
   update,
   career,
   setCareer,
+  sem: controlledSem,
+  setSem: onSemChange,
   onSync,
 }: {
   tuts: Tut[];
@@ -1988,10 +2149,13 @@ export function CoordTutorias({
   update: UpdateTut;
   career: string;
   setCareer: (c: string) => void;
+  sem?: string;
+  setSem?: (s: string) => void;
   onSync?: () => Promise<void> | void;
 }) {
   const { c } = useTheme();
   const openCourse = useOpenCourse();
+  const activeSem = controlledSem ?? SEM;
   const [form, setForm] = useState(false);
   const [fCareer, setFCareer] = useState(CAREERS[0]);
   const [fCode, setFCode] = useState("");
@@ -2000,7 +2164,7 @@ export function CoordTutorias({
   const [fManualCode, setFManualCode] = useState("");
   const [delId, setDelId] = useState<number | null>(null);
 
-  const list = tuts.filter((t) => inScope(t, career, SEM));
+  const list = tuts.filter((t) => inScope(t, career, activeSem));
   const careerForForm = career === "Todas" ? fCareer : career;
   const subjects = CATALOG[careerForForm] ?? [];
   const manual = fCode === "__manual" || subjects.length === 0;
@@ -2024,6 +2188,7 @@ export function CoordTutorias({
       name: subj.name,
       code: subj.code,
       career: careerForForm,
+      sem: activeSem,
       cap: capNum,
       enrolled: [],
     };
@@ -2037,7 +2202,7 @@ export function CoordTutorias({
       name: subj.name,
       code: subj.code,
       career: careerForForm,
-      sem: SEM,
+      sem: activeSem,
       cap: capNum,
       room: null,
       day: DAYS[0],
@@ -2171,27 +2336,39 @@ export function CoordTutorias({
       <Row style={{ justifyContent: "space-between", alignItems: "flex-start", gap: 12 }}>
         <View style={{ flex: 1 }}>
           <Txt size={24} weight="700">
-            Tutorías {SEM}
+            Tutorías {activeSem}
           </Txt>
           <Txt size={13} muted>
             Publica y asigna tutor, preparador, salón y horario.
           </Txt>
         </View>
-        <Btn
-          label={form ? "Cerrar" : "Publicar"}
-          icon={form ? X : Plus}
-          variant="accent"
-          height={40}
-          size={14}
-          onPress={() => setForm(!form)}
-        />
+        <Row gap={8} style={{ alignItems: "center" }}>
+          {onSemChange && (
+            <Select
+              value={activeSem}
+              onChange={onSemChange}
+              options={[SEM, "Mar/Jul 26"].map((s) => ({ label: s, value: s }))}
+              title="Período académico"
+              round
+              style={{ minHeight: 36, paddingHorizontal: 12 }}
+            />
+          )}
+          <Btn
+            label={form ? "Cerrar" : "Publicar"}
+            icon={form ? X : Plus}
+            variant="accent"
+            height={40}
+            size={14}
+            onPress={() => setForm(!form)}
+          />
+        </Row>
       </Row>
       <CareerBar career={career} setCareer={setCareer} />
 
       {form && (
         <Card style={{ gap: 12 }}>
           <Txt size={15} weight="600">
-            Nueva tutoría · {SEM}
+            Nueva tutoría · {activeSem}
           </Txt>
           {career === "Todas" && (
             <Select
@@ -2283,45 +2460,173 @@ export function CoordEnrolled({
   tuts,
   career,
   setCareer,
+  sem: controlledSem,
+  setSem: onSemChange,
 }: {
   tuts: Tut[];
   career: string;
   setCareer: (c: string) => void;
+  sem?: string;
+  setSem?: (s: string) => void;
 }) {
   const { c } = useTheme();
+  const activeSem = controlledSem ?? SEM;
   const [q, setQ] = useState("");
   const [sel, setSel] = useState("Todas");
+  const [expandedKey, setExpandedKey] = useState<string | null>(null);
+
   const scope = useMemo(
-    () => tuts.filter((t) => inScope(t, career, SEM)),
-    [tuts, career]
+    () => tuts.filter((t) => inScope(t, career, activeSem)),
+    [tuts, career, activeSem]
   );
-  const groups = scope
-    .filter((t) => sel === "Todas" || String(t.id) === sel)
-    .map((t) => ({
-      t,
-      rows: t.enrolled.filter((s) =>
-        (s.name + s.id).toLowerCase().includes(q.toLowerCase())
-      ),
-    }));
+
+  const courseOptions = useMemo(() => {
+    const map = new Map<
+      string,
+      { key: string; label: string; courseName: string; career: string; tutIds: number[] }
+    >();
+
+    for (const t of scope) {
+      const courseKey = `${t.name.trim().toLowerCase()}__${t.career.trim().toLowerCase()}`;
+      const existing = map.get(courseKey);
+      if (existing) {
+        existing.tutIds.push(t.id);
+      } else {
+        map.set(courseKey, {
+          key: courseKey,
+          label: `${t.name}${
+            career === "Todas" ? ` · ${t.career.replace("Ing. ", "")}` : ""
+          }`,
+          courseName: t.name,
+          career: t.career,
+          tutIds: [t.id],
+        });
+      }
+    }
+
+    return Array.from(map.values());
+  }, [scope, career]);
+
+  const groups = useMemo(() => {
+    const selectedOpt =
+      sel === "Todas"
+        ? null
+        : courseOptions.find((o) => o.key === sel || o.tutIds.includes(Number(sel)));
+
+    const filteredTuts = selectedOpt
+      ? scope.filter((t) => selectedOpt.tutIds.includes(t.id))
+      : scope;
+
+    const bySubject = new Map<
+      string,
+      {
+        groupKey: string;
+        name: string;
+        career: string;
+        totalEnrolled: number;
+        totalCap: number;
+        rows: {
+          rowKey: string;
+          stu: Tut["enrolled"][number];
+          tut: Tut;
+          attendedCount: number;
+          totalSessions: number;
+          pct: number | null;
+        }[];
+      }
+    >();
+
+    const needle = q.trim().toLowerCase();
+
+    for (const t of filteredTuts) {
+      const groupKey = `${t.name.trim().toLowerCase()}__${t.career.trim().toLowerCase()}`;
+      if (!bySubject.has(groupKey)) {
+        bySubject.set(groupKey, {
+          groupKey,
+          name: t.name,
+          career: t.career,
+          totalEnrolled: 0,
+          totalCap: 0,
+          rows: [],
+        });
+      }
+
+      const grp = bySubject.get(groupKey)!;
+      grp.totalEnrolled += t.enrolled.length;
+      grp.totalCap += t.cap;
+
+      const totalSessions = t.meets.length;
+      for (let i = 0; i < t.enrolled.length; i++) {
+        const s = t.enrolled[i];
+        const ci = formatStudentCedula(s);
+        if (needle && !(s.name + " " + ci + " " + (t.tutor ?? "")).toLowerCase().includes(needle)) {
+          continue;
+        }
+
+        const attendedCount = totalSessions
+          ? t.meets.filter(
+              (m) =>
+                m.present.includes(s.id) ||
+                m.present.includes(String(s.id)) ||
+                m.present.includes(s.name)
+            ).length
+          : 0;
+        const pct = totalSessions > 0 ? Math.round((attendedCount / totalSessions) * 100) : null;
+
+        grp.rows.push({
+          rowKey: `${t.id}-${s.id}-${i}`,
+          stu: s,
+          tut: t,
+          attendedCount,
+          totalSessions,
+          pct,
+        });
+      }
+    }
+
+    return Array.from(bySubject.values()).filter(
+      (grp) => grp.rows.length > 0 || grp.totalEnrolled === 0
+    );
+  }, [scope, courseOptions, sel, q]);
+
   const count = groups.reduce((a, g) => a + g.rows.length, 0);
 
   return (
     <View style={{ gap: 16 }}>
-      <View>
-        <Txt size={24} weight="700">
-          Estudiantes inscritos
-        </Txt>
-        <Txt size={13} muted>
-          {count} registros · {career === "Todas" ? "todas las carreras" : career}
-        </Txt>
-      </View>
+      <Row style={{ justifyContent: "space-between", alignItems: "flex-start", gap: 12 }}>
+        <View style={{ flex: 1 }}>
+          <Txt size={24} weight="700">
+            Estudiantes inscritos
+          </Txt>
+          <Txt size={13} muted>
+            {count} registros · {activeSem} · {career === "Todas" ? "todas las carreras" : career}
+          </Txt>
+        </View>
+        {onSemChange && (
+          <Select
+            value={activeSem}
+            onChange={(next) => {
+              onSemChange(next);
+              setSel("Todas");
+              setExpandedKey(null);
+            }}
+            options={[SEM, "Mar/Jul 26"].map((s) => ({ label: s, value: s }))}
+            title="Período académico"
+            round
+            style={{ minHeight: 36, paddingHorizontal: 12 }}
+          />
+        )}
+      </Row>
+
       <CareerBar
         career={career}
         setCareer={(cr) => {
           setCareer(cr);
           setSel("Todas");
+          setExpandedKey(null);
         }}
       />
+
       <Row
         gap={12}
         style={{
@@ -2337,71 +2642,139 @@ export function CoordEnrolled({
         <TextInput
           value={q}
           onChangeText={setQ}
-          placeholder="Buscar por nombre o carnet"
+          placeholder="Buscar por nombre, cédula (V-...) o profesor"
           placeholderTextColor={c.mutedFg}
           style={{ flex: 1, color: c.fg, fontSize: 14 }}
         />
       </Row>
+
       <ScrollRow>
         <Chip
           active={sel === "Todas"}
           label="Todas"
-          onPress={() => setSel("Todas")}
+          onPress={() => {
+            setSel("Todas");
+            setExpandedKey(null);
+          }}
         />
-        {scope.map((t) => (
+        {courseOptions.map((opt) => (
           <Chip
-            key={t.id}
-            active={sel === String(t.id)}
-            label={`${t.name}${
-              career === "Todas" ? ` · ${t.career.replace("Ing. ", "")}` : ""
-            }`}
-            onPress={() => setSel(String(t.id))}
+            key={opt.key}
+            active={sel === opt.key}
+            label={opt.label}
+            onPress={() => {
+              setSel(opt.key);
+              setExpandedKey(null);
+            }}
           />
         ))}
       </ScrollRow>
+
       {groups.length === 0 && (
         <Txt size={14} muted align="center" style={{ paddingVertical: 32 }}>
           Sin tutorías para mostrar.
         </Txt>
       )}
-      {groups.map(({ t, rows }) => (
-        <View key={t.id}>
+
+      {groups.map((grp) => (
+        <View key={grp.groupKey}>
           <Row style={{ justifyContent: "space-between", marginBottom: 8, paddingHorizontal: 4 }}>
             <Txt size={15} weight="600" style={{ flex: 1 }}>
-              {t.name}{" "}
+              {grp.name}{" "}
               <Txt size={12.5} muted>
-                · {t.career}
+                · {grp.career}
               </Txt>
             </Txt>
             <Txt size={12} muted>
-              {t.enrolled.length}/{t.cap}
+              {grp.totalEnrolled}/{grp.totalCap}
             </Txt>
           </Row>
+
           <Card pad={0}>
-            {rows.length === 0 && (
+            {grp.rows.length === 0 && (
               <Txt size={13.5} muted align="center" style={{ padding: 20 }}>
                 {q ? "Sin resultados." : "Aún no hay inscritos."}
               </Txt>
             )}
-            {rows.map((s, i) => (
-              <View key={s.id}>
-                {i > 0 && <Divider />}
-                <Row gap={12} style={{ padding: 14 }}>
-                  <Avatar letter={s.name[0]} />
-                  <View style={{ flex: 1 }}>
-                    <Txt size={14.5} weight="600" numberOfLines={1}>
-                      {s.name}
-                    </Txt>
-                    <Txt size={12} muted>
-                      Carnet {s.id}
-                    </Txt>
-                  </View>
-                  <Txt size={11.5} muted>
-                    {s.date}
-                  </Txt>
-                </Row>
-              </View>
-            ))}
+
+            {grp.rows.map((item, i) => {
+              const { rowKey, stu, tut, attendedCount, totalSessions, pct } = item;
+              const isOpen = expandedKey === rowKey;
+              const scheduleText =
+                [sched(tut), formatRoom(tut.room)].filter(Boolean).join(" · ") ||
+                "Horario por asignar";
+
+              return (
+                <View key={rowKey}>
+                  {i > 0 && <Divider />}
+                  <Pressable
+                    onPress={() => setExpandedKey(isOpen ? null : rowKey)}
+                    style={{ padding: 14, gap: 10 }}
+                  >
+                    <Row gap={12}>
+                      <Avatar letter={stu.name[0]} />
+                      <View style={{ flex: 1 }}>
+                        <Txt size={14.5} weight="600" numberOfLines={1}>
+                          {stu.name}
+                        </Txt>
+                        <Txt size={12} muted numberOfLines={1}>
+                          C.I. {formatStudentCedula(stu)} · {tut.tutor || "Sin profesor asignado"}
+                        </Txt>
+                      </View>
+                      <Row gap={6}>
+                        <Txt size={11.5} muted>
+                          {stu.date}
+                        </Txt>
+                        {isOpen ? (
+                          <ChevronDown size={16} color={c.mutedFg} />
+                        ) : (
+                          <ChevronRight size={16} color={c.mutedFg} />
+                        )}
+                      </Row>
+                    </Row>
+
+                    {isOpen && (
+                      <View
+                        style={{
+                          marginTop: 2,
+                          padding: 12,
+                          borderRadius: 12,
+                          backgroundColor: c.muted,
+                          gap: 6,
+                        }}
+                      >
+                        <Txt size={12.5}>
+                          <Txt size={12.5} weight="600">
+                            Profesor:
+                          </Txt>{" "}
+                          {tut.tutor || "Por asignar"}
+                        </Txt>
+                        <Txt size={12.5}>
+                          <Txt size={12.5} weight="600">
+                            Horario y salón:
+                          </Txt>{" "}
+                          {scheduleText}
+                        </Txt>
+                        <Txt size={12.5}>
+                          <Txt size={12.5} weight="600">
+                            Fecha de inscripción:
+                          </Txt>{" "}
+                          {stu.date}
+                        </Txt>
+                        <Txt size={12.5}>
+                          <Txt size={12.5} weight="600">
+                            Asistencia individual:
+                          </Txt>{" "}
+                          {totalSessions > 0
+                            ? `${attendedCount}/${totalSessions} sesiones (${pct}%)`
+                            : "Sin sesiones registradas aún"}
+                        </Txt>
+                      </View>
+                    )}
+                  </Pressable>
+                </View>
+              );
+            })}
           </Card>
         </View>
       ))}

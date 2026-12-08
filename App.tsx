@@ -8,7 +8,6 @@ import {
   ScrollView,
   Text,
   View,
-  useColorScheme,
 } from "react-native";
 import { StatusBar } from "expo-status-bar";
 import { SafeAreaProvider, useSafeAreaInsets } from "react-native-safe-area-context";
@@ -29,6 +28,7 @@ import {
   type LucideIcon,
 } from "lucide-react-native";
 import { supabase } from "./src/supabase";
+import { resolveOrCreateUserFromAuth } from "./src/authDb";
 import { DARK, LIGHT, ThemeContext } from "./src/theme";
 import { ToastHost, Txt, toast, Row } from "./src/ui";
 import { CourseOpenContext, Logo, ScrollCtx } from "./src/parts";
@@ -57,6 +57,7 @@ import {
   EVENTS0,
   MATERIAL0,
   ROLES,
+  SEM,
   THREADS0,
   TUTS0,
   staffTuts,
@@ -106,6 +107,95 @@ const NOTIF_ICON: Record<NotifIcon, LucideIcon> = {
   calendar: CalendarDays,
   users: Users,
   check: Check,
+};
+
+const COMMON_SUBJECTS_SEMESTER: Record<string, number> = {
+  "competencia textual": 1,
+  "inglés": 1,
+  "ingles": 1,
+  "identidad, liderazgo y compromiso i": 2,
+  "identidad y liderazgo i": 2,
+  "identidad, liderazgo y compromiso ii": 3,
+  "identidad y liderazgo ii": 3,
+  "ecología, ambiente y sustentabilidad": 4,
+  "ecologia": 4,
+  "innovación y emprendimiento": 6,
+  "innovacion y emprendimiento": 6,
+  "ética profesional": 8,
+};
+
+const getTutSemester = (t: Tut): number => {
+  const anyTut = t as any;
+  if (typeof anyTut.semNum === "number") return anyTut.semNum;
+  const semMatch = String(anyTut.sem ?? "").match(/semestre\s*0?(\d+)/i);
+  if (semMatch) return Number(semMatch[1]);
+
+  const lower = (t.name || "").toLowerCase().trim();
+  for (const [key, sem] of Object.entries(COMMON_SUBJECTS_SEMESTER)) {
+    if (lower.includes(key)) return sem;
+  }
+  if (
+    lower.includes("cálculo i") ||
+    lower.includes("calculo i") ||
+    lower.includes("álgebra lineal") ||
+    lower.includes("algebra lineal") ||
+    lower.includes("algoritmos y programación") ||
+    lower.includes("matemáticas discretas")
+  ) {
+    return 2;
+  }
+  if (
+    lower.includes("cálculo ii") ||
+    lower.includes("calculo ii") ||
+    lower.includes("física i") ||
+    lower.includes("fisica i") ||
+    lower.includes("mecánica")
+  ) {
+    return 3;
+  }
+  if (
+    lower.includes("cálculo iii") ||
+    lower.includes("calculo iii") ||
+    lower.includes("probabilidad") ||
+    lower.includes("programación orientada")
+  ) {
+    return 4;
+  }
+  if (
+    lower.includes("ecuaciones diferenciales") ||
+    lower.includes("electricidad y magnetismo") ||
+    lower.includes("bases de datos") ||
+    lower.includes("redes")
+  ) {
+    return 5;
+  }
+  if (
+    lower.includes("métodos numéricos") ||
+    lower.includes("metodos numericos") ||
+    lower.includes("arquitectura del computador") ||
+    lower.includes("ciberseguridad") ||
+    lower.includes("calidad del software") ||
+    lower.includes("ingeniería de requisitos") ||
+    lower.includes("ingenieria de requisitos") ||
+    lower.includes("inteligencia de negocios")
+  ) {
+    return 6;
+  }
+  return 1;
+};
+
+const isCommonTut = (t: Tut): boolean => {
+  const anyTut = t as any;
+  const career = String(anyTut.career ?? "").trim().toLowerCase();
+  if (
+    anyTut.isCommon === true ||
+    career === "todas" ||
+    career === "materias comunes"
+  ) {
+    return true;
+  }
+  const lower = (t.name || "").toLowerCase().trim();
+  return Object.keys(COMMON_SUBJECTS_SEMESTER).some((k) => lower.includes(k));
 };
 
 const getNotifIcon = (n: Notificacion): LucideIcon => {
@@ -170,11 +260,24 @@ const getNotifTargetTab = (n: Notificacion, currentRole: Role): Tab | null => {
     return "courses";
   }
 
-  if (txt.includes("material") || txt.includes("guía") || txt.includes("guia")) {
-    return "material";
-  }
-  if (txt.includes("foro") || txt.includes("duda") || txt.includes("respuesta")) {
+  if (
+    txt.includes("foro") ||
+    txt.includes("duda") ||
+    txt.includes("respuesta") ||
+    txt.includes("respondió") ||
+    txt.includes("respondio")
+  ) {
     return "forum";
+  }
+  if (
+    txt.includes("material") ||
+    txt.includes("guía") ||
+    txt.includes("guia") ||
+    txt.includes("resumen") ||
+    txt.includes("subió") ||
+    txt.includes("subio")
+  ) {
+    return "material";
   }
   if (
     txt.includes("calendario") ||
@@ -213,12 +316,35 @@ const mapDbRoleToRole = (dbRole: string): Role | null => {
   return null;
 };
 
+function clearWebAuthHash() {
+  if (Platform.OS !== "web" || typeof window === "undefined") return;
+  if (window.location.hash && window.history?.replaceState) {
+    window.history.replaceState(
+      {},
+      document.title,
+      `${window.location.pathname}${window.location.search}`
+    );
+  }
+}
+
+function clearWebAuthStorage() {
+  if (Platform.OS !== "web" || typeof window === "undefined") return;
+  try {
+    Object.keys(window.localStorage)
+      .filter((k) => k.startsWith("sb-") && k.endsWith("-auth-token"))
+      .forEach((k) => window.localStorage.removeItem(k));
+  } catch {
+    // Ignorar si Safari bloquea acceso directo a localStorage
+  }
+}
+
 function Root() {
-  const system = useColorScheme();
-  const [dark, setDark] = useState(system === "dark");
+  const [dark, setDark] = useState(false);
   const c = dark ? DARK : LIGHT;
   const insets = useSafeAreaInsets();
   const scroll = useRef<React.ComponentRef<typeof ScrollView>>(null);
+  const authBusyRef = useRef<string | null>(null);
+  const signingOutRef = useRef(false);
 
   const [role, setRole] = useState<Role | null>(null);
   const [userRoles, setUserRoles] = useState<Role[]>([]);
@@ -226,6 +352,9 @@ function Root() {
     id: number;
     name: string;
     email: string;
+    career: string;
+    semester: number;
+    cedula?: string;
   } | null>(null);
   const [tab, setTab] = useState<Tab>("home");
   const [landing, setLanding] = useState(true);
@@ -249,6 +378,7 @@ function Root() {
   const [events, setEvents] = useState<CalEvent[]>(EVENTS0);
   const [tuts, setTuts] = useState<Tut[]>(TUTS0);
   const [coordCareer, setCoordCareer] = useState("Todas");
+  const [coordSem, setCoordSem] = useState<string>(SEM);
 
   const [profiles, setProfiles] = useState<Record<Role, Profile>>(() => {
     return (Object.keys(ROLES) as Role[]).reduce((acc, r) => {
@@ -322,6 +452,8 @@ function Root() {
 
   const handleLoginSuccess = useCallback(
     async ({ usuario, roles }: LoginPayload) => {
+      signingOutRef.current = false;
+
       const mapped = Array.from(
         new Set(roles.map(mapDbRoleToRole).filter((r): r is Role => r !== null))
       );
@@ -332,10 +464,27 @@ function Root() {
       }
 
       const dbUserId = Number((usuario as any).id_usuario ?? (usuario as any).id ?? 1);
+      const dbCareer = String((usuario as any).carrera ?? "Ing. Informática").trim();
+      const lowerName = String(usuario.nombre ?? "").toLowerCase();
+      const rawSem = Number((usuario as any).semestre);
+      const dbSemester =
+        Number.isFinite(rawSem) && rawSem > 0
+          ? rawSem
+          : lowerName.includes("albany")
+          ? 4
+          : lowerName.includes("santiago")
+          ? 1
+          : lowerName.includes("daniela")
+          ? 2
+          : 6;
+
       setCurrentUser({
         id: dbUserId,
         name: usuario.nombre,
         email: usuario.correo,
+        career: dbCareer,
+        semester: dbSemester,
+        cedula: (usuario as any).cedula ?? undefined,
       });
 
       setUserRoles(mapped);
@@ -355,6 +504,7 @@ function Root() {
         return next;
       });
 
+      clearWebAuthHash();
       setLanding(false);
       enter(initialRole);
       await syncAll();
@@ -362,62 +512,84 @@ function Root() {
     [enter, syncAll]
   );
 
-  // Restaurar sesión activa de Supabase al abrir la app
+  const completeAuthUser = useCallback(
+    async (authUser: any) => {
+      if (signingOutRef.current) return;
+      if (!authUser?.email) return;
+      const key = `${authUser.id ?? ""}:${String(authUser.email).toLowerCase()}`;
+      if (role && currentUser?.email?.toLowerCase() === String(authUser.email).toLowerCase()) {
+        clearWebAuthHash();
+        return;
+      }
+      if (authBusyRef.current === key) return;
+      authBusyRef.current = key;
+
+      try {
+        const { payload, error } = await resolveOrCreateUserFromAuth(authUser);
+        if (signingOutRef.current) return;
+        if (error || !payload) {
+          await supabase.auth.signOut({ scope: "local" });
+          clearWebAuthHash();
+          clearWebAuthStorage();
+          setLanding(false);
+          toast(error ?? "No se pudo vincular tu cuenta con GuiaUCAB");
+          return;
+        }
+        await handleLoginSuccess(payload);
+      } finally {
+        if (authBusyRef.current === key) {
+          authBusyRef.current = null;
+        }
+      }
+    },
+    [currentUser?.email, handleLoginSuccess, role]
+  );
+
   useEffect(() => {
     let active = true;
 
-    const restoreSession = async () => {
+    void (async () => {
       try {
+        if (signingOutRef.current) return;
         const {
           data: { session },
         } = await supabase.auth.getSession();
-
-        const email = session?.user?.email?.trim().toLowerCase();
-        if (!email || !active) return;
-
-        const { data: usuario } = await supabase
-          .from("usuarios")
-          .select("*")
-          .eq("correo", email)
-          .maybeSingle();
-
-        if (!usuario || !active) return;
-
-        const userId = Number((usuario as any).id_usuario ?? (usuario as any).id);
-        let roleNames: string[] = [];
-
-        if (!Number.isNaN(userId)) {
-          const { data: ur } = await supabase
-            .from("usuario_roles")
-            .select("roles(nombre_rol)")
-            .eq("id_usuario", userId);
-
-          if (ur && ur.length > 0) {
-            roleNames = ur
-              .map((row: any) =>
-                Array.isArray(row.roles) ? row.roles[0]?.nombre_rol : row.roles?.nombre_rol
-              )
-              .filter((x): x is string => typeof x === "string" && x.length > 0);
-          }
-        }
-
-        if (roleNames.length === 0 && typeof (usuario as any).rol === "string") {
-          roleNames = [(usuario as any).rol];
-        }
-
-        if (roleNames.length > 0 && active) {
-          await handleLoginSuccess({ usuario, roles: roleNames });
+        if (active && !signingOutRef.current && session?.user) {
+          await completeAuthUser(session.user);
+        } else if (
+          Platform.OS === "web" &&
+          typeof window !== "undefined" &&
+          window.location.hash.includes("access_token")
+        ) {
+          setLanding(false);
         }
       } catch {
-        // Si falla la restauración silenciosa, el usuario inicia sesión normalmente
+        // Sin sesión activa
       }
-    };
+    })();
 
-    void restoreSession();
+    const { data: authListener } = supabase.auth.onAuthStateChange((event, session) => {
+      if (!active) return;
+      if (event === "SIGNED_OUT") {
+        authBusyRef.current = null;
+        return;
+      }
+      if (signingOutRef.current) return;
+      if (
+        (event === "SIGNED_IN" ||
+          event === "TOKEN_REFRESHED" ||
+          event === "INITIAL_SESSION") &&
+        session?.user
+      ) {
+        void completeAuthUser(session.user);
+      }
+    });
+
     return () => {
       active = false;
+      authListener.subscription.unsubscribe();
     };
-  }, [handleLoginSuccess]);
+  }, [completeAuthUser]);
 
   useEffect(() => {
     void syncAll();
@@ -487,18 +659,42 @@ function Root() {
 
   const activeName = role ? currentUser?.name ?? ROLES[role].name : "";
 
+  const filteredStudentTuts = useMemo(() => {
+    if (role !== "student") return tuts;
+    const userCareer = (currentUser?.career || "Ing. Informática").trim().toLowerCase();
+    const userSem = Number(currentUser?.semester || 6);
+
+    return tuts.filter((t) => {
+      if (t.sem && /mar\/jul/i.test(t.sem)) {
+        return false;
+      }
+
+      const tutSem = getTutSemester(t);
+      if (tutSem !== userSem) return false;
+
+      if (isCommonTut(t)) return true;
+      const tutCareer = String((t as any).career ?? "").trim().toLowerCase();
+      return tutCareer === userCareer;
+    });
+  }, [tuts, role, currentUser]);
+
+  const filteredCoordTuts = useMemo(() => {
+    if (role !== "coord") return tuts;
+    return tuts.filter((t) => (t.sem || SEM) === coordSem);
+  }, [tuts, role, coordSem]);
+
   const courses = useMemo(
     () =>
       role === "student"
         ? studentCourses(
-            tuts,
+            filteredStudentTuts,
             currentUser?.id ? String(currentUser.id) : undefined,
             activeName
           )
         : role
         ? [...new Set(staffTuts(tuts, activeName).map((t) => t.name))]
         : [],
-    [tuts, role, activeName, currentUser?.id]
+    [filteredStudentTuts, tuts, role, activeName, currentUser?.id]
   );
 
   const goTab = useCallback(
@@ -542,8 +738,14 @@ function Root() {
     }
   }, [syncAll, recargarNotifs]);
 
-  const logout = () => {
-    void supabase.auth.signOut();
+  const logout = useCallback(async () => {
+    if (signingOutRef.current) return;
+    signingOutRef.current = true;
+    authBusyRef.current = null;
+
+    clearWebAuthHash();
+    clearWebAuthStorage();
+
     setRole(null);
     setUserRoles([]);
     setCurrentUser(null);
@@ -552,7 +754,18 @@ function Root() {
     setFocusCourse(null);
     setLanding(false);
     setNotifOpen(false);
-  };
+
+    try {
+      await supabase.auth.signOut({ scope: "local" });
+    } catch {
+      // Ignorar errores de red al cerrar sesión localmente
+    } finally {
+      clearWebAuthStorage();
+      setTimeout(() => {
+        signingOutRef.current = false;
+      }, 400);
+    }
+  }, []);
 
   const hasDualRole = userRoles.includes("student") && userRoles.includes("prep");
   const otherRole: Role = role === "student" ? "prep" : "student";
@@ -592,6 +805,8 @@ function Root() {
       justifyContent: "center" as const,
     };
 
+    const showCareerBadge = (role === "student" || role === "prep") && Boolean(currentUser);
+
     body = (
       <View style={{ flex: 1, backgroundColor: c.bg }}>
         <Row
@@ -608,20 +823,40 @@ function Root() {
             <Txt size={15} weight="700">
               GuiaUCAB
             </Txt>
-            <View
-              style={{
-                alignSelf: "flex-start",
-                marginTop: 2,
-                backgroundColor: pill.bg,
-                borderRadius: 99,
-                paddingHorizontal: 10,
-                paddingVertical: 2,
-              }}
-            >
-              <Text style={{ color: pill.fg, fontSize: 11.5, fontWeight: "600" }}>
-                {ROLES[role].label}
-              </Text>
-            </View>
+            <Row gap={6} style={{ marginTop: 2, flexWrap: "wrap", alignItems: "center" }}>
+              <View
+                style={{
+                  backgroundColor: pill.bg,
+                  borderRadius: 99,
+                  paddingHorizontal: 10,
+                  paddingVertical: 2,
+                }}
+              >
+                <Text style={{ color: pill.fg, fontSize: 11.5, fontWeight: "600" }}>
+                  {ROLES[role].label}
+                </Text>
+              </View>
+              {showCareerBadge && currentUser && (
+                <View
+                  style={{
+                    backgroundColor: dark ? "rgba(255,255,255,0.08)" : "#E0E7FF",
+                    borderRadius: 99,
+                    paddingHorizontal: 9,
+                    paddingVertical: 2,
+                  }}
+                >
+                  <Text
+                    style={{
+                      color: dark ? "#CBD5E1" : "#1E3A8A",
+                      fontSize: 11,
+                      fontWeight: "700",
+                    }}
+                  >
+                    {currentUser.career} · Sem. {String(currentUser.semester).padStart(2, "0")}
+                  </Text>
+                </View>
+              )}
+            </Row>
           </View>
           <Pressable
             onPress={() => {
@@ -674,7 +909,7 @@ function Root() {
             <User size={18} color={tab === "profile" ? c.accentFg : c.fg} />
           </Pressable>
           <Pressable
-            onPress={logout}
+            onPress={() => void logout()}
             accessibilityLabel="Cerrar sesión"
             style={circle}
           >
@@ -765,10 +1000,17 @@ function Root() {
                         key={n.id_notificacion}
                         onPress={() => {
                           if (sinLeer) void marcarComoLeida(n.id_notificacion);
-                          if (targetCourse && role !== "coord") {
+
+                          if (
+                            targetTab &&
+                            targetTab !== "tutorias" &&
+                            role !== "coord"
+                          ) {
+                            goTab(targetTab, targetCourse ?? undefined);
+                          } else if (targetCourse && role !== "coord") {
                             openCourseDirectly(targetCourse);
                           } else if (targetTab) {
-                            goTab(targetTab);
+                            goTab(targetTab, targetCourse ?? undefined);
                           } else {
                             setNotifOpen(false);
                           }
@@ -884,6 +1126,8 @@ function Root() {
                       tuts={tuts}
                       career={coordCareer}
                       setCareer={setCoordCareer}
+                      sem={coordSem}
+                      setSem={setCoordSem}
                       go={setTab}
                     />
                   )}
@@ -891,7 +1135,7 @@ function Root() {
                     <HomeView
                       role={role}
                       go={goTab}
-                      tuts={tuts}
+                      tuts={role === "student" ? filteredStudentTuts : tuts}
                       onSwitch={hasDualRole ? () => switchRole(otherRole) : undefined}
                       items={items}
                       threads={threads}
@@ -962,14 +1206,15 @@ function Root() {
                         );
                       }}
                       onSwitch={hasDualRole ? switchRole : undefined}
-                      onLogout={logout}
+                      onLogout={() => void logout()}
                       onHome={() => goTab("home")}
                       onSync={syncAll}
                     />
                   )}
                   {tab === "tutorias" && role === "student" && (
                     <StudentTutorias
-                      tuts={tuts}
+                      tuts={filteredStudentTuts}
+                      allTuts={tuts}
                       update={updateTut}
                       chats={chats}
                       setChats={setChats}
@@ -1014,18 +1259,22 @@ function Root() {
                   )}
                   {tab === "enrolled" && role === "coord" && (
                     <CoordEnrolled
-                      tuts={tuts}
+                      tuts={filteredCoordTuts}
                       career={coordCareer}
                       setCareer={setCoordCareer}
+                      sem={coordSem}
+                      setSem={setCoordSem}
                     />
                   )}
                   {tab === "courses" && role === "coord" && (
                     <CoordTutorias
-                      tuts={tuts}
+                      tuts={filteredCoordTuts}
                       setTuts={setTuts}
                       update={updateTut}
                       career={coordCareer}
                       setCareer={setCoordCareer}
+                      sem={coordSem}
+                      setSem={setCoordSem}
                       onSync={syncAll}
                     />
                   )}

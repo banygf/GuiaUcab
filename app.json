@@ -2,6 +2,7 @@
   "expo": {
     "name": "GuiaUCAB",
     "slug": "guiaucab",
+    "scheme": "guiaucab",
     "version": "1.0.0",
     "sdkVersion": "58.0.0",
     "orientation": "portrait",
@@ -23,7 +24,9 @@
       "permissions": [
         "android.permission.RECORD_AUDIO",
         "android.permission.MODIFY_AUDIO_SETTINGS",
-        "android.permission.READ_MEDIA_IMAGES"
+        "android.permission.READ_MEDIA_IMAGES",
+        "android.permission.FOREGROUND_SERVICE",
+        "android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK"
       ],
       "package": "com.banyangeles.guiaucab"
     },
@@ -40,7 +43,13 @@
           "microphonePermission": "GuiaUCAB usa el micrófono para grabar respuestas de audio en el foro."
         }
       ],
-      "expo-asset"
-    ]
+      "expo-asset",
+      "expo-web-browser"
+    ],
+    "extra": {
+      "eas": {
+        "projectId": "ca73d69a-7fc6-4b9e-b296-36f5f291bf20"
+      }
+    }
   }
 }

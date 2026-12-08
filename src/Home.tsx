@@ -21,6 +21,13 @@ import {
   type Tut,
 } from "./data";
 
+function getGreeting(): string {
+  const hour = new Date().getHours();
+  if (hour >= 5 && hour < 12) return "Buenos días,";
+  if (hour >= 12 && hour < 19) return "Buenas tardes,";
+  return "Buenas noches,";
+}
+
 function Hero({
   role,
   go,
@@ -184,6 +191,7 @@ export function HomeView({
 }) {
   const { c } = useTheme();
   const openCourse = useOpenCourse();
+  const greeting = getGreeting();
   const pending = threads.filter(
     (t) => courses.includes(t.course) && canSee(t, role, name) && t.answers.length === 0
   );
@@ -212,8 +220,8 @@ export function HomeView({
   return (
     <View style={{ gap: 20 }}>
       <View>
-        <Txt size={13} muted>Buenos días,</Txt>
-        <Txt size={26} weight="700">{name.split(" ").slice(0, role === "tutor" ? 3 : 1).join(" ")}</Txt>
+        <Txt size={13} muted>{greeting}</Txt>
+        <Txt size={26} weight="700">{name}</Txt>
       </View>
 
       {onSwitch && (
@@ -256,8 +264,14 @@ export function HomeView({
           <ScrollRow gap={12}>
             {courses.map((cr) => {
               const tutForCourse = tuts.find(
-                (t) => t.sem === SEM && t.name === cr && (role !== "prep" || t.prep === name)
-              );
+                (t) =>
+                  t.sem === SEM &&
+                  t.name === cr &&
+                  (role === "prep"
+                    ? t.prep === name
+                    : t.enrolled.some((s) => s.name === name))
+              ) ?? tuts.find((t) => t.sem === SEM && t.name === cr);
+
               return (
                 <Pressable
                   key={cr}

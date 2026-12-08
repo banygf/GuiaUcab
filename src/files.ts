@@ -1,3 +1,4 @@
+import { Linking, Platform } from "react-native";
 import * as FileSystem from "expo-file-system/legacy";
 import * as Sharing from "expo-sharing";
 import { toast } from "./ui";
@@ -6,9 +7,27 @@ import { SEM, type Material, type Tut, attendance, sched } from "./data";
 const encoder = new TextEncoder();
 const byteLen = (s: string) => encoder.encode(s).length;
 
-/** Guarda un archivo en caché y abre la hoja de compartir del teléfono. */
+/** Guarda un archivo en caché y abre la hoja de compartir del teléfono (o descarga en Web). */
 async function saveAndShare(name: string, content: string, mime: string, base64 = false) {
   try {
+    if (Platform.OS === "web") {
+      const byteChars = base64 ? atob(content) : content;
+      const byteNumbers = new Array(byteChars.length);
+      for (let i = 0; i < byteChars.length; i++) {
+        byteNumbers[i] = byteChars.charCodeAt(i);
+      }
+      const blob = new Blob([new Uint8Array(byteNumbers)], { type: mime });
+      const blobUrl = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = blobUrl;
+      a.download = name;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      setTimeout(() => URL.revokeObjectURL(blobUrl), 2000);
+      return true;
+    }
+
     const baseDir = FileSystem.cacheDirectory ?? FileSystem.documentDirectory;
     if (!baseDir) {
       toast.error("No se pudo acceder al almacenamiento del dispositivo");
@@ -98,9 +117,9 @@ const esc = (t: string) => latin1(t).replace(/([\\()])/g, "\\$1");
 function makePdf(lines: string[]) {
   const stream = [
     "BT",
-    "/F1 20 Tf",
-    "72 760 Td",
-    "26 TL",
+    "/F1 18 Tf",
+    "56 760 Td",
+    "24 TL",
     ...lines.map((l, i) => `${i === 0 ? "" : "T* "}(${esc(l)}) Tj`),
     "ET",
   ].join("\n");
@@ -126,17 +145,8 @@ function makePdf(lines: string[]) {
 }
 
 export async function downloadMaterial(
-  m: Pick<Material, "id" | "title" | "type" | "course" | "by" | "date" | "size">
+  m: Pick<Material, "id" | "title" | "type" | "course" | "by" | "date" | "size" | "url" | "description">
 ) {
-  const pdf = makePdf([
-    m.title,
-    "",
-    `Materia: ${m.course}`,
-    `Tipo: ${m.type}`,
-    `Publicado por: ${m.by}`,
-    `Fecha: ${m.date}`,
-    ...(m.size ? [`Tamaño/Detalle: ${m.size}`] : []),
-  ]);
   const safeBase =
     m.title
       .normalize("NFD")
@@ -144,9 +154,63 @@ export async function downloadMaterial(
       .replace(/[^\w]+/g, "-")
       .replace(/^-|-$/g, "")
       .slice(0, 60) || "material";
+
+  // 1. Si tiene URL real en Supabase Storage, descargar el archivo original
+  if (m.url && /^https?:\/\//i.test(m.url)) {
+    try {
+      const cleanUrl = m.url.split("?")[0];
+      const extMatch = cleanUrl.match(/\.([a-zA-Z0-9]{2,5})$/);
+      const ext = extMatch ? extMatch[1] : "pdf";
+      const fileName = `${safeBase}.${ext}`;
+
+      if (Platform.OS === "web") {
+        const res = await fetch(m.url);
+        if (!res.ok) throw new Error("Archivo no encontrado en Storage");
+        const blob = await res.blob();
+        const blobUrl = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = blobUrl;
+        a.download = fileName;
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        setTimeout(() => URL.revokeObjectURL(blobUrl), 2000);
+        toast.success("Descarga iniciada", { description: fileName });
+        return;
+      }
+
+      const baseDir = FileSystem.cacheDirectory ?? FileSystem.documentDirectory;
+      if (baseDir) {
+        const target = `${baseDir}${fileName}`;
+        const downloaded = await FileSystem.downloadAsync(m.url, target);
+        if (downloaded.status !== 200) throw new Error("Archivo no encontrado en Storage");
+        if (await Sharing.isAvailableAsync()) {
+          await Sharing.shareAsync(downloaded.uri, { dialogTitle: fileName });
+          toast.success("Archivo listo", { description: fileName });
+          return;
+        }
+      }
+      await Linking.openURL(m.url);
+      return;
+    } catch {
+      // Si el archivo dio 404 en Storage, cae al respaldo PDF sin descargar un .json
+    }
+  }
+
+  // 2. Fallback para registros de ejemplo o URLs rotas sin archivo binario adjunto
+  const pdf = makePdf([
+    m.title,
+    "",
+    `Materia: ${m.course}`,
+    `Tipo: ${m.type}`,
+    `Publicado por: ${m.by}`,
+    `Fecha: ${m.date}`,
+    ...(m.size ? [`Tamano: ${m.size}`] : []),
+    ...(m.description ? ["", `Descripcion: ${m.description}`] : []),
+  ]);
   const file = `${safeBase}.pdf`;
   if (await saveAndShare(file, btoa(pdf), "application/pdf", true)) {
-    toast.success("Archivo listo", { description: file });
+    toast.success("Ficha PDF descargada", { description: file });
   }
 }
 

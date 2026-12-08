@@ -1,5 +1,5 @@
 import { supabase } from "./supabase";
-import { isCommonCourse, type ChatMsg, type Meet, type Tut } from "./data";
+import { formatRoom, isCommonCourse, type ChatMsg, type Meet, type Tut } from "./data";
 
 type TutMeta = {
   code?: string;
@@ -19,6 +19,12 @@ type TutMeta = {
 const META_START = "[GUIAUCAB_META]";
 const META_END = "[/GUIAUCAB_META]";
 
+function cleanBrokenCareer(raw?: string): string {
+  if (!raw) return "Ing. Informática";
+  const cut = raw.split(/["{}\[\]]/)[0].trim();
+  return cut || "Ing. Informática";
+}
+
 function parseMetaFromNotes(notes: string): TutMeta {
   const start = notes.indexOf(META_START);
   const end = notes.indexOf(META_END);
@@ -26,7 +32,11 @@ function parseMetaFromNotes(notes: string): TutMeta {
   try {
     const raw = notes.slice(start + META_START.length, end);
     const parsed = JSON.parse(raw);
-    return typeof parsed === "object" && parsed !== null ? parsed : {};
+    if (typeof parsed !== "object" || parsed === null) return {};
+    if (typeof parsed.career === "string") {
+      parsed.career = cleanBrokenCareer(parsed.career);
+    }
+    return parsed;
   } catch {
     return {};
   }
@@ -35,19 +45,23 @@ function parseMetaFromNotes(notes: string): TutMeta {
 function stripMetaFromNotes(notes: string): string {
   const start = notes.indexOf(META_START);
   const end = notes.indexOf(META_END);
-  if (start === -1 || end === -1 || end <= start) return notes.trim();
+  if (start === -1 || end === -1 || end <= start) {
+    const brokenIdx = notes.indexOf('","');
+    if (brokenIdx !== -1) return notes.slice(0, brokenIdx).trim();
+    return notes.trim();
+  }
   return (notes.slice(0, start) + notes.slice(end + META_END.length)).trim();
 }
 
 function parseFallbackFromNotes(notes: string): TutMeta {
   const plain = stripMetaFromNotes(notes);
-  const codeMatch = plain.match(/Cód:\s*([^·\n]+)/i);
-  const prepMatch = plain.match(/Prep:\s*([^·\n]+)/i);
-  const roomMatch = plain.match(/Salón:\s*([^·\n]+)/i);
+  const codeMatch = plain.match(/Cód:\s*([^·\n"]+)/i);
+  const prepMatch = plain.match(/Prep:\s*([^·\n"]+)/i);
+  const roomMatch = plain.match(/Salón:\s*([^·\n"]+)/i);
   const careerMatch = plain.match(
-    /Ing\.\s*[^·\n]+|Administración|Contaduría|Derecho|Comunicación(?:\s+Social)?|Materias comunes/i
+    /Ing\.\s*[^·\n"]+|Administración|Contaduría|Derecho|Comunicación(?:\s+Social)?|Materias comunes/i
   );
-  const semMatch = plain.match(/(Sep\/Ene\s*\d{2}-\d{2}|Mar\/Jul\s*\d{2}-\d{2})/i);
+  const semMatch = plain.match(/(Sep\/Ene\s*\d{2}-\d{2}|Mar\/Jul\s*\d{2}(?:-\d{2})?)/i);
   const dayMatch = plain.match(/\b(Lunes|Martes|Miércoles|Jueves|Viernes)\b/i);
   const hourMatch = plain.match(
     /(\d{1,2}:\d{2}\s*[–-]\s*\d{1,2}:\d{2}\s*[ap]\.\s*m\.)/i
@@ -56,10 +70,10 @@ function parseFallbackFromNotes(notes: string): TutMeta {
 
   return {
     code: codeMatch?.[1]?.trim(),
-    career: careerMatch?.[0]?.trim(),
+    career: careerMatch ? cleanBrokenCareer(careerMatch[0]) : undefined,
     sem: semMatch?.[0]?.trim(),
     cap: capMatch ? Number(capMatch[1]) : undefined,
-    room: roomMatch?.[1]?.replace(/^Aula\s+/i, "").trim(),
+    room: roomMatch ? formatRoom(roomMatch[1]) : undefined,
     day: dayMatch?.[0]?.trim(),
     hour: hourMatch?.[0]?.trim(),
     prep: prepMatch ? prepMatch[1].trim() : undefined,
@@ -68,12 +82,13 @@ function parseFallbackFromNotes(notes: string): TutMeta {
 
 function buildNotesWithMeta(humanSummary: string, meta: TutMeta): string {
   const cleanHuman = stripMetaFromNotes(humanSummary);
+  const safeCareer = cleanBrokenCareer(meta.career);
   const jsonStr = JSON.stringify({
     code: meta.code,
-    career: meta.career,
+    career: safeCareer,
     sem: meta.sem,
     cap: meta.cap,
-    room: meta.room,
+    room: meta.room ? formatRoom(meta.room) : undefined,
     day: meta.day,
     hour: meta.hour,
     tutor: meta.tutor !== undefined ? meta.tutor : undefined,
@@ -199,6 +214,8 @@ export async function fetchTutoriasFromDb(): Promise<Tut[]> {
     const sal = salMap.get(Number(r.id_salon));
     const tutorId = Number(r.id_tutor);
     const tutorUsr = Number.isFinite(tutorId) ? usrMap.get(tutorId) : undefined;
+    const prepId = Number(r.id_preparador);
+    const prepUsr = Number.isFinite(prepId) && prepId > 0 ? usrMap.get(prepId) : undefined;
 
     const notes = String(r.notas_adicionales ?? "");
     const fallback = parseFallbackFromNotes(notes);
@@ -209,13 +226,15 @@ export async function fetchTutoriasFromDb(): Promise<Tut[]> {
         Number(ins.id_tutoria) === id && (ins.estado ?? "inscrito") === "inscrito"
     );
     const enrolled = tutInscr.map((ins: any) => {
-      const u = usrMap.get(Number(ins.id_estudiante));
+      const studentKey = Number(ins.id_estudiante ?? ins.id_usuario);
+      const u = usrMap.get(studentKey);
       const fullName =
         resolveFullUserName(u?.nombre, usrMap, usrByEmailPrefix) ??
-        `Estudiante #${ins.id_estudiante}`;
+        `Estudiante #${studentKey}`;
       return {
-        id: String(ins.id_estudiante),
+        id: String(studentKey),
         name: fullName,
+        cedula: u?.cedula ?? undefined,
         date: ins.fecha_inscripcion ? String(ins.fecha_inscripcion).slice(0, 10) : "hoy",
       };
     });
@@ -230,12 +249,13 @@ export async function fetchTutoriasFromDb(): Promise<Tut[]> {
       (p: any) => String(p.estado ?? "pendiente").toLowerCase() === "pendiente"
     );
     const applicants = tutApps.map((p: any) => {
-      const u = usrMap.get(Number(p.id_estudiante));
+      const studentKey = Number(p.id_estudiante ?? p.id_usuario);
+      const u = usrMap.get(studentKey);
       const fullName =
         resolveFullUserName(u?.nombre, usrMap, usrByEmailPrefix) ??
-        `Postulante #${p.id_estudiante}`;
+        `Postulante #${studentKey}`;
       return {
-        id: String(p.id_estudiante),
+        id: String(studentKey),
         name: fullName,
       };
     });
@@ -245,18 +265,16 @@ export async function fetchTutoriasFromDb(): Promise<Tut[]> {
       return st === "aprobada" || st === "aprobado" || st === "aceptada";
     });
     const approvedPrepUsr = approvedApp
-      ? usrMap.get(Number(approvedApp.id_estudiante))
+      ? usrMap.get(Number(approvedApp.id_estudiante ?? approvedApp.id_usuario))
       : undefined;
 
-    const resolvedName = mat?.nombre_materia ?? `Tutoría #${id}`;
-    const rawCareer = meta.career ?? "Ing. Informática";
+    const resolvedName = mat?.nombre_materia ?? mat?.nombre ?? `Tutoría #${id}`;
+    const rawCareer = cleanBrokenCareer(meta.career ?? mat?.carrera ?? "Ing. Informática");
     const resolvedCareer = isCommonCourse(resolvedName, rawCareer)
       ? "Materias comunes"
       : rawCareer;
 
-    const cleanRoom = String(sal?.nombre_salon ?? meta.room ?? "")
-      .replace(/^Aula\s+/i, "")
-      .trim();
+    const formattedRoom = formatRoom(sal?.nombre_salon ?? r.lugar ?? meta.room ?? "");
 
     const tutorIsProf = tutorUsr ? hasProfessorRole(tutorId, userRolesMap, tutorUsr) : false;
     const tutorIsPrep = tutorUsr ? hasPrepRole(tutorId, userRolesMap, tutorUsr) : false;
@@ -268,7 +286,9 @@ export async function fetchTutoriasFromDb(): Promise<Tut[]> {
       : null;
 
     const rawPrepName =
-      meta.prep !== undefined && meta.prep !== null
+      prepUsr?.nombre
+        ? prepUsr.nombre
+        : meta.prep !== undefined && meta.prep !== null
         ? meta.prep
         : approvedPrepUsr?.nombre
         ? approvedPrepUsr.nombre
@@ -279,14 +299,18 @@ export async function fetchTutoriasFromDb(): Promise<Tut[]> {
     const validTutorName = resolveFullUserName(rawTutorName, usrMap, usrByEmailPrefix);
     const resolvedPrep = resolveFullUserName(rawPrepName, usrMap, usrByEmailPrefix);
 
+    const rawSem = String(r.semestre ?? meta.sem ?? "Sep/Ene 26-27").trim();
+    const resolvedSem = /mar\/jul/i.test(rawSem) ? "Mar/Jul 26" : "Sep/Ene 26-27";
+
     return {
       id,
       name: resolvedName,
-      code: meta.code ?? `TUT-${id}`,
+      code: meta.code ?? mat?.codigo ?? `TUT-${id}`,
       career: resolvedCareer,
-      sem: meta.sem ?? "Sep/Ene 26-27",
-      cap: meta.cap ?? 15,
-      room: cleanRoom,
+      sem: resolvedSem,
+      semNum: mat?.semestre ?? undefined,
+      cap: r.cupos ?? meta.cap ?? 15,
+      room: formattedRoom,
       day: meta.day ?? "Lunes",
       hour: meta.hour ?? "10:00 – 11:30 a. m.",
       tutor: validTutorName,
@@ -441,15 +465,16 @@ export async function updateTutoriaInDb(tutId: number, patch: Partial<Tut>) {
     }
   }
 
-  let cleanRoomForMeta: string | undefined;
+  let formattedRoomForMeta: string | undefined;
   if (patch.room !== undefined) {
-    const cleanRoom = patch.room.replace(/^Aula\s+/i, "").trim();
-    cleanRoomForMeta = cleanRoom;
-    if (cleanRoom) {
+    const formatted = formatRoom(patch.room);
+    formattedRoomForMeta = formatted;
+    if (formatted) {
+      const bareCode = formatted.replace(/^Aula\s+/i, "").trim();
       const { data: salRow } = await supabase
         .from("salones")
         .select("id_salon")
-        .ilike("nombre_salon", `%${cleanRoom}%`)
+        .ilike("nombre_salon", `%${bareCode}%`)
         .maybeSingle();
       updatePayload.id_salon = salRow?.id_salon ?? null;
     } else {
@@ -486,6 +511,19 @@ export async function updateTutoriaInDb(tutId: number, patch: Partial<Tut>) {
     }
   }
 
+  if (patch.prep !== undefined && current && "id_preparador" in current) {
+    if (patch.prep) {
+      const { data: prepMatch } = await supabase
+        .from("usuarios")
+        .select("id_usuario")
+        .ilike("nombre", patch.prep)
+        .maybeSingle();
+      updatePayload.id_preparador = prepMatch?.id_usuario ?? null;
+    } else {
+      updatePayload.id_preparador = null;
+    }
+  }
+
   const prevNotes = String(current?.notas_adicionales ?? "");
   const prevMeta: TutMeta = {
     ...parseFallbackFromNotes(prevNotes),
@@ -494,10 +532,10 @@ export async function updateTutoriaInDb(tutId: number, patch: Partial<Tut>) {
 
   const nextMeta: TutMeta = {
     code: patch.code ?? prevMeta.code,
-    career: patch.career ?? prevMeta.career,
+    career: cleanBrokenCareer(patch.career ?? prevMeta.career),
     sem: patch.sem ?? prevMeta.sem,
     cap: patch.cap !== undefined ? patch.cap : prevMeta.cap,
-    room: cleanRoomForMeta !== undefined ? cleanRoomForMeta : prevMeta.room,
+    room: formattedRoomForMeta !== undefined ? formattedRoomForMeta : prevMeta.room,
     day: patch.day ?? prevMeta.day,
     hour: patch.hour ?? prevMeta.hour,
     tutor: patch.tutor !== undefined ? patch.tutor : prevMeta.tutor,
@@ -566,22 +604,24 @@ export async function createTutoriaInDb(row: {
   }
 
   let salonId: number | null = null;
-  const cleanRoom = row.room ? row.room.replace(/^Aula\s+/i, "").trim() : "";
-  if (cleanRoom) {
+  const formattedRoom = formatRoom(row.room);
+  if (formattedRoom) {
+    const bareCode = formattedRoom.replace(/^Aula\s+/i, "").trim();
     const { data: salMatch } = await supabase
       .from("salones")
       .select("id_salon")
-      .ilike("nombre_salon", `%${cleanRoom}%`)
+      .ilike("nombre_salon", `%${bareCode}%`)
       .maybeSingle();
     salonId = salMatch?.id_salon ?? null;
   }
 
+  const safeCareer = cleanBrokenCareer(row.career);
   const meta: TutMeta = {
     code: row.code,
-    career: row.career,
+    career: safeCareer,
     sem: row.sem,
     cap: row.cap,
-    room: cleanRoom || undefined,
+    room: formattedRoom || undefined,
     day: row.day,
     hour: row.hour,
     tutor: null,
@@ -599,7 +639,7 @@ export async function createTutoriaInDb(row: {
       fecha_hora: new Date().toISOString(),
       es_expres: false,
       notas_adicionales: buildNotesWithMeta(
-        `${row.code} · ${row.career} · ${row.sem} · ${row.day} · ${row.hour} · Cupos: ${row.cap}`,
+        `${row.code} · ${safeCareer} · ${row.sem} · ${row.day} · ${row.hour} · Cupos: ${row.cap}`,
         meta
       ),
     })

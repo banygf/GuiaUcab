@@ -3,7 +3,7 @@ import {
   Animated, Modal, Pressable, ScrollView, StyleProp, Text, TextInput, TextInputProps, TextStyle, View, ViewStyle,
   NativeScrollEvent, NativeSyntheticEvent,
 } from "react-native";
-import { Check, ChevronDown, ChevronLeft, ChevronRight, type LucideIcon } from "lucide-react-native";
+import { Check, ChevronDown, ChevronLeft, ChevronRight, Lock, type LucideIcon } from "lucide-react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useTheme } from "./theme";
 
@@ -156,7 +156,7 @@ export function Field(props: TextInputProps & { height?: number; round?: boolean
   );
 }
 
-export type Opt = { label: string; value: string; group?: string };
+export type Opt = { label: string; value: string; group?: string; disabled?: boolean };
 /** Lista desplegable (equivale al <select> web) como hoja inferior. */
 export function Select({ value, options, onChange, placeholder = "Elegir…", title, round, style }: { value: string; options: Opt[]; onChange: (v: string) => void; placeholder?: string; title?: string; round?: boolean; style?: StyleProp<ViewStyle> }) {
   const { c } = useTheme();
@@ -179,12 +179,48 @@ export function Select({ value, options, onChange, placeholder = "Elegir…", ti
                 const head = o.group && o.group !== lastGroup ? o.group : null;
                 lastGroup = o.group;
                 const on = o.value === value;
+                const isDisabled = Boolean(o.disabled);
                 return (
-                  <View key={o.group + o.value}>
+                  <View key={(o.group ?? "") + o.value}>
                     {head && <Text style={{ color: c.mutedFg, fontSize: 11.5, letterSpacing: 1, textTransform: "uppercase", marginTop: 10, marginBottom: 4, marginLeft: 6 }}>{head}</Text>}
-                    <Pressable onPress={() => { onChange(o.value); setOpen(false); }} style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", paddingVertical: 12, paddingHorizontal: 12, borderRadius: 12, backgroundColor: on ? c.okBg : "transparent" }}>
-                      <Text style={{ color: c.fg, fontSize: 14.5, fontWeight: on ? "600" : "400" }}>{o.label}</Text>
-                      {on && <Check size={16} color={c.primary} />}
+                    <Pressable
+                      disabled={isDisabled}
+                      onPress={() => {
+                        if (isDisabled) return;
+                        onChange(o.value);
+                        setOpen(false);
+                      }}
+                      style={{
+                        flexDirection: "row",
+                        alignItems: "center",
+                        justifyContent: "space-between",
+                        gap: 8,
+                        paddingVertical: 12,
+                        paddingHorizontal: 12,
+                        borderRadius: 12,
+                        backgroundColor: isDisabled ? c.muted : on ? c.okBg : "transparent",
+                        opacity: isDisabled ? 0.55 : 1,
+                        marginVertical: isDisabled ? 2 : 0,
+                      }}
+                    >
+                      <Text
+                        style={{
+                          flex: 1,
+                          color: isDisabled ? c.mutedFg : c.fg,
+                          fontSize: 14.5,
+                          fontWeight: on ? "600" : "400",
+                        }}
+                      >
+                        {o.label}
+                      </Text>
+                      {isDisabled ? (
+                        <Row gap={4} style={{ backgroundColor: c.card, borderWidth: 1, borderColor: c.border, borderRadius: 99, paddingHorizontal: 8, paddingVertical: 2 }}>
+                          <Lock size={11} color={c.mutedFg} />
+                          <Text style={{ color: c.mutedFg, fontSize: 11, fontWeight: "600" }}>Bloqueado</Text>
+                        </Row>
+                      ) : (
+                        on && <Check size={16} color={c.primary} />
+                      )}
                     </Pressable>
                   </View>
                 );

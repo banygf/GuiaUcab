@@ -37,25 +37,29 @@ export async function createMaterialInDb(input: {
   description?: string;
   fileUri?: string | null;
   fileName?: string | null;
+  mimeType?: string | null;
+  webFile?: File | null;
 }) {
   let fileUrl: string | null = null;
 
-  if (input.fileUri && input.fileName && input.type !== "Video") {
-    try {
-      const response = await fetch(input.fileUri);
-      const arrayBuffer = await response.arrayBuffer();
-      const safePath = `${Date.now()}_${input.fileName.replace(/\s+/g, "_")}`;
-      const { error: upErr } = await supabase.storage
-        .from("materiales")
-        .upload(safePath, arrayBuffer, { upsert: false });
+  if ((input.webFile || input.fileUri) && input.fileName && input.type !== "Video") {
+    const payload = input.webFile ?? (await (await fetch(input.fileUri!)).blob());
+    const cleanName = input.fileName.replace(/[^\w.\-]+/g, "_");
+    const safePath = `${Date.now()}_${cleanName}`;
 
-      if (!upErr) {
-        const { data: pub } = supabase.storage.from("materiales").getPublicUrl(safePath);
-        fileUrl = pub?.publicUrl ?? null;
-      }
-    } catch {
-      // Continúa guardando el registro en la tabla `materiales`
+    const { error: upErr } = await supabase.storage
+      .from("materiales")
+      .upload(safePath, payload, {
+        contentType: input.mimeType || payload.type || "application/pdf",
+        upsert: true,
+      });
+
+    if (upErr) {
+      return { error: upErr };
     }
+
+    const { data: pub } = supabase.storage.from("materiales").getPublicUrl(safePath);
+    fileUrl = pub?.publicUrl ?? null;
   }
 
   return supabase.from("materiales").insert({
@@ -67,4 +71,23 @@ export async function createMaterialInDb(input: {
     descripcion: input.description ?? null,
     url: fileUrl,
   });
+}
+
+export async function deleteMaterialInDb(material: Pick<Material, "id" | "url">) {
+  if (material.url && /^https?:\/\//i.test(material.url)) {
+    try {
+      const marker = "/storage/v1/object/public/materiales/";
+      const idx = material.url.indexOf(marker);
+      if (idx !== -1) {
+        const storagePath = decodeURIComponent(material.url.slice(idx + marker.length).split("?")[0]);
+        if (storagePath) {
+          await supabase.storage.from("materiales").remove([storagePath]);
+        }
+      }
+    } catch {
+      // Si el archivo ya no existe en Storage, igual se borra el registro de la tabla
+    }
+  }
+
+  return supabase.from("materiales").delete().eq("id_material", material.id);
 }

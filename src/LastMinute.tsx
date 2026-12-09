@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useMemo, useState } from "react";
 import { Pressable, View } from "react-native";
 import { ChevronDown, ChevronRight, Pencil, Send, Trash2, Zap } from "lucide-react-native";
 import { useTheme } from "./theme";
@@ -20,7 +20,37 @@ const isValidIsoDate = (d: string) => {
   return dt.getFullYear() === y && dt.getMonth() === m - 1 && dt.getDate() === day;
 };
 
-/** Tutoría de última hora: muestra los salones libres para una fecha y hora, y avisa a los inscritos. */
+/** Genera las próximas fechas hábiles (Lunes a Viernes) a partir de hoy (o incluyendo una fecha en edición). */
+const buildWeekdayOptions = (extraIsoDate?: string) => {
+  const baseDate = new Date(TODAY.getFullYear(), TODAY.getMonth(), TODAY.getDate());
+  const opts: { label: string; value: string }[] = [];
+
+  for (let offset = 0; offset < 14 && opts.length < 5; offset++) {
+    const dt = new Date(baseDate.getFullYear(), baseDate.getMonth(), baseDate.getDate() + offset);
+    const dow = dt.getDay();
+    if (dow >= 1 && dow <= 5) {
+      const value = iso(dt);
+      const dayName = WEEKDAYS[dow];
+      opts.push({
+        label: `${dayName} (${fmtDate(value)})`,
+        value,
+      });
+    }
+  }
+
+  if (extraIsoDate && isValidIsoDate(extraIsoDate) && !opts.some((o) => o.value === extraIsoDate)) {
+    const parsed = parse(extraIsoDate);
+    const dayName = WEEKDAYS[parsed.getDay()];
+    opts.unshift({
+      label: `${dayName} (${fmtDate(extraIsoDate)})`,
+      value: extraIsoDate,
+    });
+  }
+
+  return opts;
+};
+
+/** Tutoría de última hora: muestra los salones libres para un día (Lunes a Viernes) y hora, y avisa a los inscritos. */
 export function LastMinute({
   t,
   tuts,
@@ -43,12 +73,19 @@ export function LastMinute({
   const { c } = useTheme();
   const [open, setOpen] = useState(false);
   const [editId, setEditId] = useState<number | null>(null);
-  const [date, setDate] = useState(iso(TODAY));
+
+  const initialOptions = useMemo(() => buildWeekdayOptions(), []);
+  const [date, setDate] = useState(initialOptions[0]?.value ?? iso(TODAY));
   const [hour, setHour] = useState(HOURS[2]);
   const [room, setRoom] = useState("");
   const [title, setTitle] = useState("");
   const [saving, setSaving] = useState(false);
   const [deletingId, setDeletingId] = useState<number | null>(null);
+
+  const dayOptions = useMemo(
+    () => buildWeekdayOptions(editId !== null ? date : undefined),
+    [editId, date]
+  );
 
   const mine = events
     .filter((e) => e.lastMinute && e.course === t.name && e.byName === name)
@@ -81,7 +118,7 @@ export function LastMinute({
     setEditId(null);
     setRoom("");
     setTitle("");
-    setDate(iso(TODAY));
+    setDate(initialOptions[0]?.value ?? iso(TODAY));
     setHour(HOURS[2]);
   };
 
@@ -97,7 +134,7 @@ export function LastMinute({
   const notify = async () => {
     if (saving) return;
     if (!validDate || !normalizedHour) {
-      return toast.error("Elige una fecha válida (AAAA-MM-DD) y la hora");
+      return toast.error("Elige un día (Lunes a Viernes) y la hora");
     }
     if (!chosen) return toast.error("Elige un salón");
 
@@ -167,7 +204,7 @@ export function LastMinute({
 
         if (onSync) await onSync();
         toast.success("Tutoría programada y estudiantes notificados", {
-          description: `${t.enrolled.length} inscritos · Aula ${chosen} · ${normalizedHour}`,
+          description: `${t.enrolled.length} inscritos · Aula ${chosen} · ${weekday} (${normalizedHour})`,
         });
       }
 
@@ -258,7 +295,7 @@ export function LastMinute({
                   {e.title}
                 </Txt>
                 <Txt size={12} muted numberOfLines={1}>
-                  {fmtDate(e.date)} · {e.time} · {e.place}
+                  {WEEKDAYS[parse(e.date).getDay()]} · {fmtDate(e.date)} · {e.time} · {e.place}
                 </Txt>
               </View>
               <Pressable
@@ -314,28 +351,38 @@ export function LastMinute({
             onChangeText={setTitle}
             placeholder="Tema, ej. Repaso rápido antes del parcial"
           />
-          <Field
-            value={date}
-            onChangeText={(v) => {
-              setDate(v);
-              setRoom("");
-            }}
-            placeholder="Fecha AAAA-MM-DD"
-            keyboardType="numbers-and-punctuation"
-            maxLength={10}
-          />
-          <SelectOrType
-            title="Hora"
-            value={hour}
-            onChange={(v) => {
-              setHour(v);
-              setRoom("");
-            }}
-            options={HOURS.map((h) => ({ label: h, value: h }))}
-            placeholder="Ej. 4:15 – 5:45 p. m."
-          />
           <View>
-            <Txt size={13} weight="600" style={{ marginBottom: 8 }}>
+            <Txt size={13} weight="600" style={{ marginBottom: 6 }}>
+              Día (Lunes a Viernes)
+            </Txt>
+            <Select
+              title="Día de la tutoría"
+              placeholder="Elige un día"
+              value={date}
+              onChange={(v) => {
+                setDate(v);
+                setRoom("");
+              }}
+              options={dayOptions}
+            />
+          </View>
+          <View>
+            <Txt size={13} weight="600" style={{ marginBottom: 6 }}>
+              Horario
+            </Txt>
+            <SelectOrType
+              title="Hora"
+              value={hour}
+              onChange={(v) => {
+                setHour(v);
+                setRoom("");
+              }}
+              options={HOURS.map((h) => ({ label: h, value: h }))}
+              placeholder="Ej. 4:15 – 5:45 p. m."
+            />
+          </View>
+          <View>
+            <Txt size={13} weight="600" style={{ marginBottom: 6 }}>
               Salones disponibles
             </Txt>
             {groups.length === 0 ? (

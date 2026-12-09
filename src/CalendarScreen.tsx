@@ -30,6 +30,34 @@ import {
 import { createCalendarEventInDb, deleteCalendarEventInDb, updateCalendarEventInDb } from "./calendarDb";
 
 const WEEK = ["L", "M", "M", "J", "V", "S", "D"];
+const WEEKDAYS = ["Domingo", "Lunes", "Martes", "Miércoles", "Jueves", "Viernes", "Sábado"];
+
+const buildWeekdayOptions = (extraIsoDate?: string) => {
+  const baseDate = new Date(TODAY.getFullYear(), TODAY.getMonth(), TODAY.getDate());
+  const opts: { label: string; value: string }[] = [];
+
+  for (let offset = 0; offset < 14 && opts.length < 5; offset++) {
+    const dt = new Date(baseDate.getFullYear(), baseDate.getMonth(), baseDate.getDate() + offset);
+    const dow = dt.getDay();
+    if (dow >= 1 && dow <= 5) {
+      const value = iso(dt);
+      opts.push({
+        label: `${WEEKDAYS[dow]} (${fmtDate(value)})`,
+        value,
+      });
+    }
+  }
+
+  if (extraIsoDate && /^\d{4}-\d{2}-\d{2}$/.test(extraIsoDate) && !opts.some((o) => o.value === extraIsoDate)) {
+    const parsed = parse(extraIsoDate);
+    opts.unshift({
+      label: `${WEEKDAYS[parsed.getDay()]} (${fmtDate(extraIsoDate)})`,
+      value: extraIsoDate,
+    });
+  }
+
+  return opts;
+};
 
 export function CalendarView({
   role,
@@ -65,6 +93,8 @@ export function CalendarView({
   const [place, setPlace] = useState("");
   const [folded, setFolded] = useState<number | null>(null);
   const [saving, setSaving] = useState(false);
+
+  const weekdayOptions = useMemo(() => buildWeekdayOptions(date), [date]);
 
   const vis = shown(events.filter((e) => visible(e, role, courses, name)));
   const first = new Date(month.getFullYear(), month.getMonth(), 1);
@@ -113,9 +143,18 @@ export function CalendarView({
     setKind(kinds[0]);
   };
 
+  const getDefaultTutoriaDate = (candidate?: string | null) => {
+    if (candidate) {
+      const dow = parse(candidate).getDay();
+      if (dow >= 1 && dow <= 5) return candidate;
+    }
+    return buildWeekdayOptions()[0]?.value ?? iso(TODAY);
+  };
+
   const startNew = () => {
     reset();
-    setDate(sel ?? iso(TODAY));
+    const defaultKind = kinds[0];
+    setDate(defaultKind === "tutoria" ? getDefaultTutoriaDate(sel) : (sel ?? iso(TODAY)));
     setOpen(true);
     toTop();
   };
@@ -377,7 +416,16 @@ export function CalendarView({
           {editId === null && kinds.length > 1 && (
             <Row gap={8} style={{ flexWrap: "wrap" }}>
               {kinds.map((k) => (
-                <Pressable key={k} onPress={() => setKind(k)} style={{ borderRadius: 99, paddingHorizontal: 14, paddingVertical: 6, borderWidth: 1, borderColor: kind === k ? c.primary : c.border, backgroundColor: kind === k ? c.primary : c.card }}>
+                <Pressable
+                  key={k}
+                  onPress={() => {
+                    setKind(k);
+                    if (k === "tutoria") {
+                      setDate(getDefaultTutoriaDate(date));
+                    }
+                  }}
+                  style={{ borderRadius: 99, paddingHorizontal: 14, paddingVertical: 6, borderWidth: 1, borderColor: kind === k ? c.primary : c.border, backgroundColor: kind === k ? c.primary : c.card }}
+                >
                   <Txt size={13} color={kind === k ? c.primaryFg : c.mutedFg}>{KIND[k].label}</Txt>
                 </Pressable>
               ))}
@@ -385,7 +433,20 @@ export function CalendarView({
           )}
           <Field value={title} onChangeText={setTitle} placeholder={kind === "evaluacion" ? "Ej. Segundo parcial" : kind === "tutoria" ? "Ej. Repaso previo al parcial" : "Título"} />
           {kind !== "personal" && courses.length > 0 && <Select title="Materia" value={courseVal} onChange={setCourse} options={courses.map((x) => ({ label: x, value: x }))} />}
-          <Field value={date} onChangeText={setDate} placeholder="Fecha AAAA-MM-DD" keyboardType="numbers-and-punctuation" maxLength={10} />
+          {kind === "tutoria" ? (
+            <Select
+              title="Día (Lunes a Viernes)"
+              placeholder="Elige un día"
+              value={date}
+              onChange={(v) => {
+                setDate(v);
+                setPlace("");
+              }}
+              options={weekdayOptions}
+            />
+          ) : (
+            <Field value={date} onChangeText={setDate} placeholder="Fecha AAAA-MM-DD" keyboardType="numbers-and-punctuation" maxLength={10} />
+          )}
           {kind === "tutoria" ? (
             <SelectOrType
               title="Horario de la tutoría"

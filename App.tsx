@@ -363,6 +363,21 @@ function Root() {
   const [notifOpen, setNotifOpen] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
 
+  const scrollToTop = useCallback((animated = false) => {
+    scroll.current?.scrollTo({ y: 0, animated });
+    if (Platform.OS === "web" && typeof window !== "undefined") {
+      window.scrollTo({ top: 0, left: 0, behavior: animated ? "smooth" : "auto" });
+      document.documentElement.scrollTop = 0;
+      document.body.scrollTop = 0;
+    }
+  }, []);
+
+  useEffect(() => {
+    scrollToTop(false);
+    const frame = requestAnimationFrame(() => scrollToTop(false));
+    return () => cancelAnimationFrame(frame);
+  }, [tab, openCourse, role, scrollToTop]);
+
   const {
     notificaciones,
     noLeidas,
@@ -442,13 +457,17 @@ function Root() {
     }
   }, []);
 
-  const enter = useCallback((r: Role) => {
-    setRole(r);
-    setTab("home");
-    setOpenCourse(null);
-    setFocusCourse(null);
-    setNotifOpen(false);
-  }, []);
+  const enter = useCallback(
+    (r: Role) => {
+      setRole(r);
+      setTab("home");
+      setOpenCourse(null);
+      setFocusCourse(null);
+      setNotifOpen(false);
+      scrollToTop(false);
+    },
+    [scrollToTop]
+  );
 
   const handleLoginSuccess = useCallback(
     async ({ usuario, roles }: LoginPayload) => {
@@ -703,6 +722,7 @@ function Root() {
       setFocusCourse(course ?? null);
       setNotifOpen(false);
       setTab(t);
+      scrollToTop(false);
       if (
         t === "tutorias" ||
         t === "agenda" ||
@@ -714,7 +734,7 @@ function Root() {
         void syncAll();
       }
     },
-    [syncAll]
+    [scrollToTop, syncAll]
   );
 
   const openCourseDirectly = useCallback(
@@ -723,10 +743,10 @@ function Root() {
       setFocusCourse(null);
       setTab("tutorias");
       setOpenCourse(courseName);
-      scroll.current?.scrollTo({ y: 0, animated: false });
+      scrollToTop(false);
       void syncAll();
     },
-    [syncAll]
+    [scrollToTop, syncAll]
   );
 
   const onRefresh = useCallback(async () => {
@@ -1097,9 +1117,7 @@ function Root() {
               paddingBottom: 120 + insets.bottom,
             }}
           >
-            <ScrollCtx.Provider
-              value={{ toTop: () => scroll.current?.scrollTo({ y: 0, animated: true }) }}
-            >
+            <ScrollCtx.Provider value={{ toTop: () => scrollToTop(true) }}>
               {openCourse ? (
                 <CourseDetail
                   role={role}
@@ -1128,7 +1146,7 @@ function Root() {
                       setCareer={setCoordCareer}
                       sem={coordSem}
                       setSem={setCoordSem}
-                      go={setTab}
+                      go={goTab}
                     />
                   )}
                   {tab === "home" && role !== "coord" && (
@@ -1310,6 +1328,7 @@ function Root() {
                   setOpenCourse(null);
                   setFocusCourse(null);
                   goTab(n.id);
+                  scrollToTop(false);
                 }}
                 accessibilityState={{ selected: on }}
                 accessibilityLabel={n.label}

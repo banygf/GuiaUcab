@@ -1,9 +1,19 @@
 import React, { useMemo, useState } from "react";
-import { Pressable, View } from "react-native";
-import { ChevronDown, ChevronRight, Pencil, Send, Trash2, Zap } from "lucide-react-native";
+import { Modal, Pressable, View } from "react-native";
+import {
+  CalendarDays,
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  Pencil,
+  Send,
+  Trash2,
+  X,
+  Zap,
+} from "lucide-react-native";
 import { useTheme } from "./theme";
 import { Btn, Field, IconCircle, Row, Select, SelectOrType, Txt, toast } from "./ui";
-import { HOURS, ROOM_GROUPS, SEM, TODAY, fmtDate, iso, parse, type CalEvent, type Tut } from "./data";
+import { HOURS, MONTHS, ROOM_GROUPS, SEM, TODAY, fmtDate, iso, parse, type CalEvent, type Tut } from "./data";
 import {
   createCalendarEventInDb,
   deleteCalendarEventInDb,
@@ -11,6 +21,7 @@ import {
 } from "./calendarDb";
 
 const WEEKDAYS = ["Domingo", "Lunes", "Martes", "Miércoles", "Jueves", "Viernes", "Sábado"];
+const SHORT_WEEK = ["L", "M", "M", "J", "V", "S", "D"];
 const plain = (p?: string) => (p ?? "").replace(/^Aula\s*/i, "").trim();
 
 const isValidIsoDate = (d: string) => {
@@ -20,37 +31,243 @@ const isValidIsoDate = (d: string) => {
   return dt.getFullYear() === y && dt.getMonth() === m - 1 && dt.getDate() === day;
 };
 
-/** Genera las próximas fechas hábiles (Lunes a Viernes) a partir de hoy (o incluyendo una fecha en edición). */
-const buildWeekdayOptions = (extraIsoDate?: string) => {
-  const baseDate = new Date(TODAY.getFullYear(), TODAY.getMonth(), TODAY.getDate());
-  const opts: { label: string; value: string }[] = [];
-
-  for (let offset = 0; offset < 14 && opts.length < 5; offset++) {
-    const dt = new Date(baseDate.getFullYear(), baseDate.getMonth(), baseDate.getDate() + offset);
-    const dow = dt.getDay();
-    if (dow >= 1 && dow <= 5) {
-      const value = iso(dt);
-      const dayName = WEEKDAYS[dow];
-      opts.push({
-        label: `${dayName} (${fmtDate(value)})`,
-        value,
-      });
-    }
-  }
-
-  if (extraIsoDate && isValidIsoDate(extraIsoDate) && !opts.some((o) => o.value === extraIsoDate)) {
-    const parsed = parse(extraIsoDate);
-    const dayName = WEEKDAYS[parsed.getDay()];
-    opts.unshift({
-      label: `${dayName} (${fmtDate(extraIsoDate)})`,
-      value: extraIsoDate,
-    });
-  }
-
-  return opts;
+const formatFullSpanishDate = (isoStr: string) => {
+  if (!isValidIsoDate(isoStr)) return "Elegir fecha";
+  const dt = parse(isoStr);
+  const dayName = WEEKDAYS[dt.getDay()];
+  const dayNum = dt.getDate();
+  const monthName = MONTHS[dt.getMonth()].toLowerCase();
+  const year = dt.getFullYear();
+  return `${dayName}, ${dayNum} de ${monthName} de ${year}`;
 };
 
-/** Tutoría de última hora: muestra los salones libres para un día (Lunes a Viernes) y hora, y avisa a los inscritos. */
+const getNextWeekdayIso = () => {
+  const baseDate = new Date(TODAY.getFullYear(), TODAY.getMonth(), TODAY.getDate());
+  for (let offset = 0; offset < 14; offset++) {
+    const dt = new Date(baseDate.getFullYear(), baseDate.getMonth(), baseDate.getDate() + offset);
+    if (dt.getDay() >= 1 && dt.getDay() <= 5) return iso(dt);
+  }
+  return iso(TODAY);
+};
+
+function CalendarDateModal({
+  visible,
+  value,
+  weekdaysOnly = true,
+  onSelect,
+  onClose,
+}: {
+  visible: boolean;
+  value: string;
+  weekdaysOnly?: boolean;
+  onSelect: (isoDate: string) => void;
+  onClose: () => void;
+}) {
+  const { c, dark } = useTheme();
+  const initial = isValidIsoDate(value) ? parse(value) : TODAY;
+  const [viewMonth, setViewMonth] = useState(
+    new Date(initial.getFullYear(), initial.getMonth(), 1)
+  );
+
+  React.useEffect(() => {
+    if (visible) {
+      const target = isValidIsoDate(value) ? parse(value) : TODAY;
+      setViewMonth(new Date(target.getFullYear(), target.getMonth(), 1));
+    }
+  }, [visible, value]);
+
+  const first = new Date(viewMonth.getFullYear(), viewMonth.getMonth(), 1);
+  const offset = (first.getDay() + 6) % 7;
+  const totalDays = new Date(viewMonth.getFullYear(), viewMonth.getMonth() + 1, 0).getDate();
+  const cells: (number | null)[] = [
+    ...Array(offset).fill(null),
+    ...Array.from({ length: totalDays }, (_, i) => i + 1),
+  ];
+  while (cells.length % 7) cells.push(null);
+
+  const todayIso = iso(TODAY);
+
+  return (
+    <Modal visible={visible} transparent animationType="fade" onRequestClose={onClose}>
+      <Pressable
+        onPress={onClose}
+        style={{
+          flex: 1,
+          backgroundColor: "rgba(0,0,0,0.45)",
+          justifyContent: "center",
+          padding: 20,
+        }}
+      >
+        <Pressable
+          onPress={(e) => e.stopPropagation()}
+          style={{
+            backgroundColor: c.card,
+            borderRadius: 24,
+            borderWidth: 1,
+            borderColor: c.border,
+            padding: 18,
+            gap: 14,
+            shadowColor: "#000",
+            shadowOpacity: 0.25,
+            shadowRadius: 16,
+            elevation: 12,
+          }}
+        >
+          <Row style={{ justifyContent: "space-between", alignItems: "center" }}>
+            <View>
+              <Txt size={12} muted style={{ textTransform: "uppercase", letterSpacing: 1 }}>
+                Selecciona la fecha
+              </Txt>
+              <Txt size={15} weight="700" style={{ marginTop: 2 }}>
+                {formatFullSpanishDate(value)}
+              </Txt>
+            </View>
+            <Pressable
+              onPress={onClose}
+              style={{
+                width: 34,
+                height: 34,
+                borderRadius: 17,
+                backgroundColor: c.muted,
+                alignItems: "center",
+                justifyContent: "center",
+              }}
+            >
+              <X size={16} color={c.fg} />
+            </Pressable>
+          </Row>
+
+          <View
+            style={{
+              backgroundColor: c.sky,
+              borderRadius: 18,
+              borderWidth: 1,
+              borderColor: c.skyBorder,
+              padding: 12,
+            }}
+          >
+            <Row style={{ justifyContent: "space-between", marginBottom: 10 }}>
+              <Pressable
+                onPress={() =>
+                  setViewMonth(new Date(viewMonth.getFullYear(), viewMonth.getMonth() - 1, 1))
+                }
+                style={{
+                  width: 34,
+                  height: 34,
+                  borderRadius: 17,
+                  backgroundColor: dark ? "rgba(255,255,255,0.1)" : "rgba(255,255,255,0.85)",
+                  alignItems: "center",
+                  justifyContent: "center",
+                }}
+              >
+                <ChevronLeft size={16} color={c.skyText} />
+              </Pressable>
+              <Txt size={15.5} weight="700" color={c.skyText} style={{ textTransform: "capitalize" }}>
+                {MONTHS[viewMonth.getMonth()]} {viewMonth.getFullYear()}
+              </Txt>
+              <Pressable
+                onPress={() =>
+                  setViewMonth(new Date(viewMonth.getFullYear(), viewMonth.getMonth() + 1, 1))
+                }
+                style={{
+                  width: 34,
+                  height: 34,
+                  borderRadius: 17,
+                  backgroundColor: dark ? "rgba(255,255,255,0.1)" : "rgba(255,255,255,0.85)",
+                  alignItems: "center",
+                  justifyContent: "center",
+                }}
+              >
+                <ChevronRight size={16} color={c.skyText} />
+              </Pressable>
+            </Row>
+
+            <Row style={{ marginBottom: 6 }}>
+              {SHORT_WEEK.map((d, idx) => (
+                <View key={idx} style={{ width: `${100 / 7}%`, alignItems: "center" }}>
+                  <Txt
+                    size={12}
+                    weight="700"
+                    color={weekdaysOnly && idx >= 5 ? c.mutedFg : c.skyText}
+                  >
+                    {d}
+                  </Txt>
+                </View>
+              ))}
+            </Row>
+
+            <View style={{ flexDirection: "row", flexWrap: "wrap" }}>
+              {cells.map((d, idx) => {
+                if (!d) return <View key={idx} style={{ width: `${100 / 7}%`, height: 40 }} />;
+                const dt = new Date(viewMonth.getFullYear(), viewMonth.getMonth(), d);
+                const key = iso(dt);
+                const dow = dt.getDay();
+                const isWeekend = dow === 0 || dow === 6;
+                const disabled = weekdaysOnly && isWeekend;
+                const selected = key === value;
+                const isToday = key === todayIso;
+
+                return (
+                  <Pressable
+                    key={idx}
+                    disabled={disabled}
+                    onPress={() => {
+                      onSelect(key);
+                      onClose();
+                    }}
+                    style={{
+                      width: `${100 / 7}%`,
+                      height: 40,
+                      alignItems: "center",
+                      justifyContent: "center",
+                      padding: 2,
+                    }}
+                  >
+                    <View
+                      style={{
+                        width: "100%",
+                        height: "100%",
+                        borderRadius: 10,
+                        alignItems: "center",
+                        justifyContent: "center",
+                        opacity: disabled ? 0.32 : 1,
+                        backgroundColor: selected
+                          ? c.primary
+                          : isToday
+                          ? dark
+                            ? "rgba(255,255,255,0.2)"
+                            : "rgba(255,255,255,0.9)"
+                          : "transparent",
+                        borderWidth: isToday && !selected ? 1 : 0,
+                        borderColor: c.primary,
+                      }}
+                    >
+                      <Txt
+                        size={13.5}
+                        weight={selected || isToday ? "700" : "400"}
+                        color={selected ? c.primaryFg : c.skyText}
+                      >
+                        {d}
+                      </Txt>
+                    </View>
+                  </Pressable>
+                );
+              })}
+            </View>
+          </View>
+
+          {weekdaysOnly && (
+            <Txt size={12} muted align="center">
+              Solo días hábiles disponibles (Lunes a Viernes)
+            </Txt>
+          )}
+        </Pressable>
+      </Pressable>
+    </Modal>
+  );
+}
+
+/** Tutoría de última hora: muestra los salones libres para una fecha y hora, y avisa a los inscritos. */
 export function LastMinute({
   t,
   tuts,
@@ -72,20 +289,14 @@ export function LastMinute({
 }) {
   const { c } = useTheme();
   const [open, setOpen] = useState(false);
+  const [pickerOpen, setPickerOpen] = useState(false);
   const [editId, setEditId] = useState<number | null>(null);
-
-  const initialOptions = useMemo(() => buildWeekdayOptions(), []);
-  const [date, setDate] = useState(initialOptions[0]?.value ?? iso(TODAY));
+  const [date, setDate] = useState(() => getNextWeekdayIso());
   const [hour, setHour] = useState(HOURS[2]);
   const [room, setRoom] = useState("");
   const [title, setTitle] = useState("");
   const [saving, setSaving] = useState(false);
   const [deletingId, setDeletingId] = useState<number | null>(null);
-
-  const dayOptions = useMemo(
-    () => buildWeekdayOptions(editId !== null ? date : undefined),
-    [editId, date]
-  );
 
   const mine = events
     .filter((e) => e.lastMinute && e.course === t.name && e.byName === name)
@@ -95,7 +306,6 @@ export function LastMinute({
   const weekday = validDate ? WEEKDAYS[parse(date).getDay()] : "";
   const normalizedHour = hour.trim();
 
-  // Un salón se considera ocupado si otra tutoría u otro evento lo usa a esa fecha y hora.
   const busy = (r: string) =>
     tuts.some(
       (x) => x.sem === SEM && x.room === r && x.day === weekday && x.hour === normalizedHour
@@ -118,7 +328,7 @@ export function LastMinute({
     setEditId(null);
     setRoom("");
     setTitle("");
-    setDate(initialOptions[0]?.value ?? iso(TODAY));
+    setDate(getNextWeekdayIso());
     setHour(HOURS[2]);
   };
 
@@ -134,7 +344,7 @@ export function LastMinute({
   const notify = async () => {
     if (saving) return;
     if (!validDate || !normalizedHour) {
-      return toast.error("Elige un día (Lunes a Viernes) y la hora");
+      return toast.error("Elige una fecha válida y la hora");
     }
     if (!chosen) return toast.error("Elige un salón");
 
@@ -204,7 +414,7 @@ export function LastMinute({
 
         if (onSync) await onSync();
         toast.success("Tutoría programada y estudiantes notificados", {
-          description: `${t.enrolled.length} inscritos · Aula ${chosen} · ${weekday} (${normalizedHour})`,
+          description: `${t.enrolled.length} inscritos · Aula ${chosen} · ${fmtDate(date)} (${normalizedHour})`,
         });
       }
 
@@ -295,7 +505,7 @@ export function LastMinute({
                   {e.title}
                 </Txt>
                 <Txt size={12} muted numberOfLines={1}>
-                  {WEEKDAYS[parse(e.date).getDay()]} · {fmtDate(e.date)} · {e.time} · {e.place}
+                  {formatFullSpanishDate(e.date)} · {e.time} · {e.place}
                 </Txt>
               </View>
               <Pressable
@@ -351,21 +561,44 @@ export function LastMinute({
             onChangeText={setTitle}
             placeholder="Tema, ej. Repaso rápido antes del parcial"
           />
+
           <View>
             <Txt size={13} weight="600" style={{ marginBottom: 6 }}>
-              Día (Lunes a Viernes)
+              Fecha
             </Txt>
-            <Select
-              title="Día de la tutoría"
-              placeholder="Elige un día"
-              value={date}
-              onChange={(v) => {
-                setDate(v);
-                setRoom("");
+            <Pressable
+              onPress={() => setPickerOpen(true)}
+              style={{
+                flexDirection: "row",
+                alignItems: "center",
+                gap: 10,
+                backgroundColor: c.card,
+                borderWidth: 1,
+                borderColor: c.border,
+                borderRadius: 14,
+                paddingHorizontal: 14,
+                minHeight: 48,
               }}
-              options={dayOptions}
-            />
+            >
+              <CalendarDays size={18} color={c.primary} />
+              <Txt size={14} style={{ flex: 1, textTransform: "capitalize" }}>
+                {formatFullSpanishDate(date)}
+              </Txt>
+              <ChevronDown size={16} color={c.mutedFg} />
+            </Pressable>
           </View>
+
+          <CalendarDateModal
+            visible={pickerOpen}
+            value={date}
+            weekdaysOnly
+            onSelect={(selectedIso) => {
+              setDate(selectedIso);
+              setRoom("");
+            }}
+            onClose={() => setPickerOpen(false)}
+          />
+
           <View>
             <Txt size={13} weight="600" style={{ marginBottom: 6 }}>
               Horario
@@ -381,6 +614,7 @@ export function LastMinute({
               placeholder="Ej. 4:15 – 5:45 p. m."
             />
           </View>
+
           <View>
             <Txt size={13} weight="600" style={{ marginBottom: 6 }}>
               Salones disponibles
@@ -401,13 +635,14 @@ export function LastMinute({
               />
             )}
           </View>
+
           <Btn
             label={
               saving
                 ? "Guardando…"
                 : chosen
-                  ? `${editId !== null ? "Guardar y notificar" : "Reservar"} Aula ${chosen}`
-                  : "Elige un salón"
+                ? `${editId !== null ? "Guardar y notificar" : "Reservar"} Aula ${chosen}`
+                : "Elige un salón"
             }
             icon={Send}
             disabled={!chosen || !validDate || !normalizedHour || saving}
